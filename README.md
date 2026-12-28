@@ -216,6 +216,7 @@ is being migrated one provider at a time.
 | Provider | Where V2 status reads credentials | State |
 |---|---|---|
 | Anthropic (`anthropic`) | The active Anthropic connection created with **Claude Pro/Max (browser)**. Otherwise falls back to the V1 sources (local Claude CLI, OpenCode v1 auth file). | Verified on a real 2.6.7 host. |
+| OpenAI (`openai`) | The active `openai` connection when it is a Codex OAuth login (method `chatgpt-browser`, labelled **Codex browser (legacy)**, or `chatgpt-headless`, **Codex device code (legacy)**; V1 ChatGPT logins migrate to `chatgpt-browser`). **Sign in with ChatGPT** (`chatgpt-token-sharing`) shows `Unsupported OpenAI login method`; API keys show no row (as on V1). With no active `openai` connection, falls back to the OpenCode v1 auth file. | Unit-tested; not yet checked on a real host. |
 | Gemini CLI (`google-gemini-cli`) | The active `google` connection with method `gemini-cli` (from `opencode-gemini-auth` 2.x). With no active `google` connection, falls back to the OpenCode v1 auth file. | Unit-tested; not yet checked on a real host. |
 | Antigravity (`google-antigravity`) | `antigravity-accounts.json` from `opencode-antigravity-auth` 2.x (not V2 connections). | Unit-tested; not yet checked on a real host. |
 | All other providers | V1 sources only: OpenCode v1 auth file, environment variables, global config, local files. | **Not migrated.** Providers that rely only on OpenCode-managed credentials show no row on a pure V2 setup. |
@@ -242,6 +243,19 @@ What to expect:
 - Other Anthropic credentials (API keys, other login methods) are left
   untouched.
 
+### OpenAI (ChatGPT/Codex)
+
+- Connect OpenAI in OpenCode with a Codex login (**Codex browser (legacy)**
+  or **Codex device code (legacy)**). The usage endpoint is on the ChatGPT
+  backend, so only those tokens are sent to it.
+- **Token refresh is owned by OpenCode.** A token within 60 seconds of expiry
+  shows `Token expired` and is not sent; the plugin never refreshes or stores
+  it. After a 401/403 the plugin reads the connection once more and retries
+  if OpenCode already has a new token.
+- **Sign in with ChatGPT** issues tokens for the OpenAI API, not the ChatGPT
+  backend; that login shows `Unsupported OpenAI login method` instead of
+  usage bars.
+
 ### Gemini and Antigravity
 
 - **Gemini CLI:** install `opencode-gemini-auth` (2.0.1 tracked) and log in
@@ -265,7 +279,7 @@ this branch (see [Authentication on V2](#authentication-on-v2)).
 |---|---|---|---|---|
 | `anthropic` | Anthropic | Local CLI auth / browser OAuth | V2 connection | Reads the **Claude Pro/Max (browser)** connection; otherwise the local Claude CLI (`anthropicBinaryPath`, default `claude`). Needs quick setup. |
 | `copilot` | Copilot | GitHub OAuth or PAT | V1 sources | OAuth for the personal flow; a fine-grained PAT is needed for org/enterprise billing reports. |
-| `openai` | OpenAI | OpenCode OAuth token | V1 sources | Reads OpenCode's ChatGPT/Codex OAuth session from the v1 auth file; V2 connections are not read yet. |
+| `openai` | OpenAI | OpenCode OAuth token | V2 connection | Reads the active `openai` Codex OAuth connection (`chatgpt-browser`/`chatgpt-headless`); otherwise OpenCode's ChatGPT/Codex OAuth session from the v1 auth file. **Sign in with ChatGPT** is not supported for usage. |
 | `cursor` | Cursor | OAuth via companion plugin | V1 sources | Needs a companion Cursor auth plugin plus local usage accounting; needs quick setup. |
 | `qwen-code` | Qwen | OAuth via companion plugin | V1 sources | Needs a companion Qwen auth plugin; usage is locally estimated, not a remote quota API; needs quick setup. |
 | `alibaba-coding-plan` | Alibaba Coding Plan | OpenCode-managed API key | V1 sources | OpenCode v1 auth, env var, or global config; usage is locally estimated. |
@@ -638,12 +652,13 @@ icon   [◇ Synth]
 | Area | Current state |
 |---|---|
 | npm release | Not published for V2; npm still serves the V1 line. |
-| Provider credentials | Only Anthropic (browser OAuth) and Gemini CLI read V2 connections. Others use V1 sources; see [Authentication on V2](#authentication-on-v2). |
+| Provider credentials | Only Anthropic (browser OAuth), OpenAI (Codex OAuth) and Gemini CLI read V2 connections. Others use V1 sources; see [Authentication on V2](#authentication-on-v2). |
 | Anthropic | Only the plugin's own **Claude Pro/Max (browser)** method is handled. Other V1 Anthropic credential paths (Claude Code auto login, CCS OAuth) do not get the OAuth request handling, and failed requests are not retried after a 401/403. |
 | Home screen compact line | Still computed in the TUI from V1 sources (session rows come from the server). Off by default. |
 | V1 tool | The `status_provider_info` model tool is V1-only; on V2 use `/status-provider-info`. |
 | Workspaces | Reports and status are scoped by directory; workspace identity is not checked yet. |
-| Real-host checks | Gemini, Antigravity and the token reports are unit-tested but not yet checked on a real 2.6.7 host. |
+| OpenAI | Only Codex OAuth logins (`chatgpt-browser`, `chatgpt-headless`) report usage; **Sign in with ChatGPT** (`chatgpt-token-sharing`) shows `Unsupported OpenAI login method`. `/status_status` diagnostics still describe the v1 auth file. |
+| Real-host checks | OpenAI, Gemini, Antigravity and the token reports are unit-tested but not yet checked on a real 2.6.7 host. |
 
 ## Development
 

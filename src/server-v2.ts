@@ -10,6 +10,8 @@ import { setAnthropicAuthStateReader } from "./lib/anthropic.js";
 import { createV2AnthropicAuthStateReader } from "./lib/v2-anthropic-status-auth.js";
 import { setGeminiCliStatusSource } from "./lib/google-gemini-cli.js";
 import { createV2GeminiCliStatusSource } from "./lib/v2-google-status-auth.js";
+import { setOpenAIStatusSource } from "./lib/openai.js";
+import { createV2OpenAIStatusSource } from "./lib/v2-openai-status-auth.js";
 
 /** V2 report server; not exported as the package entrypoint until migration is complete. */
 export default Plugin.define({
@@ -22,6 +24,7 @@ export default Plugin.define({
     let stopHttp: (() => Promise<void>) | undefined;
     let restoreAuthReader: (() => void) | undefined;
     let restoreGeminiSource: (() => void) | undefined;
+    let restoreOpenAISource: (() => void) | undefined;
     const runtime = await createStatusProviderRuntime(
       { client: client as unknown as Parameters<V1Plugin>[0]["client"] },
       {
@@ -43,6 +46,8 @@ export default Plugin.define({
       restoreAuthReader = setAnthropicAuthStateReader(createV2AnthropicAuthStateReader(context));
       // Gemini CLI status reads the active google `gemini-cli` connection, else V1 auth.json.
       restoreGeminiSource = setGeminiCliStatusSource(createV2GeminiCliStatusSource(context));
+      // OpenAI status reads the active openai Codex OAuth connection, else V1 auth.json.
+      restoreOpenAISource = setOpenAIStatusSource(createV2OpenAIStatusSource(context));
       registration = await registerReportRpc(context, runtime.runReport, runtime.loadStatusSurfaces);
       authRegistration = await registerAnthropicBrowserAuth(context);
       stopHttp = await registerAnthropicHttpHooks(context);
@@ -75,6 +80,7 @@ export default Plugin.define({
         await registration?.dispose();
         restoreAuthReader?.();
         restoreGeminiSource?.();
+        restoreOpenAISource?.();
       };
     } catch (error) {
       stopEvents?.();
@@ -84,6 +90,7 @@ export default Plugin.define({
       await registration?.dispose();
       restoreAuthReader?.();
       restoreGeminiSource?.();
+      restoreOpenAISource?.();
       throw error;
     }
   },

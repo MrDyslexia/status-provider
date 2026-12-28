@@ -1,7 +1,8 @@
 /**
  * OpenAI (ChatGPT) status fetcher
  *
- * Uses OpenCode's auth.json native OpenCode OAuth entries and queries:
+ * Uses an installed status source (the V2 host's openai connection) when it reports one,
+ * else OpenCode's auth.json native OpenCode OAuth entries, and queries:
  * https://chatgpt.com/backend-api/wham/usage
  */
 
@@ -218,11 +219,64 @@ export function hasOpenAIOAuth(auth: AuthData | null | undefined): boolean {
   return resolveOpenAIOAuth(auth).state === "configured";
 }
 
+/**
+ * Auth override from another store (for example the V2 host connection): a usable ChatGPT
+ * OAuth entry, an expired one, a ChatGPT login method usage status cannot use, or an explicit
+ * "not configured".
+ */
+export type OpenAIAuthOverride =
+  | { state: "account"; entry: OpenAIOAuthData }
+  | { state: "expired" }
+  | { state: "unsupported-method"; methodID: string }
+  | { state: "not-configured" };
+
+/**
+ * Optional credential source consulted before the V1 auth file. `readAuth` returning
+ * `undefined` (or throwing) falls back to the auth file unchanged. Sources never refresh or
+ * persist host credentials.
+ */
+export type OpenAIStatusSource = {
+  readAuth(): Promise<OpenAIAuthOverride | undefined>;
+};
+
+let statusSource: OpenAIStatusSource | undefined;
+
+/** Install (or clear) the source. The returned restore only clears it while still installed. */
+export function setOpenAIStatusSource(source: OpenAIStatusSource | undefined): () => void {
+  statusSource = source;
+  return () => {
+    if (statusSource === source) statusSource = undefined;
+  };
+}
+
+type OpenAIAuthRead =
+  | { kind: "auth"; auth: AuthData | null }
+  | { kind: "expired" }
+  | { kind: "unsupported-method"; methodID: string };
+
+async function readOpenAIAuth(params: { maxAgeMs: number; bypassCache?: boolean }): Promise<OpenAIAuthRead> {
+  let override: OpenAIAuthOverride | undefined;
+  try {
+    override = await statusSource?.readAuth();
+  } catch {
+    override = undefined;
+  }
+  if (override?.state === "not-configured") return { kind: "auth", auth: null };
+  if (override?.state === "account") return { kind: "auth", auth: { openai: override.entry } };
+  if (override?.state === "expired") return { kind: "expired" };
+  if (override?.state === "unsupported-method") {
+    return { kind: "unsupported-method", methodID: override.methodID };
+  }
+  if (params.bypassCache) invalidateAuthFileCache();
+  return { kind: "auth", auth: await readAuthFileCached({ maxAgeMs: params.maxAgeMs }) };
+}
+
 export async function hasOpenAIOAuthCached(params?: { maxAgeMs?: number }): Promise<boolean> {
-  const auth = await readAuthFileCached({
+  const read = await readOpenAIAuth({
     maxAgeMs: Math.max(0, params?.maxAgeMs ?? DEFAULT_OPENAI_AUTH_CACHE_MAX_AGE_MS),
   });
-  return hasOpenAIOAuth(auth);
+  // Expired or unsupported host logins are still shown, so the status line explains them.
+  return read.kind !== "auth" || hasOpenAIOAuth(read.auth);
 }
 
 type ConfiguredOpenAIOAuth = Extract<ResolvedOpenAIOAuth, { state: "configured" }>;
@@ -318,9 +372,9 @@ async function fetchOpenAIUsage(
  * that may already be fresh on disk.
  */
 async function reReadOpenAIOAuth(): Promise<ConfiguredOpenAIOAuth | null> {
-  invalidateAuthFileCache();
-  const freshAuth = await readAuthFileCached({ maxAgeMs: 0 });
-  const freshResolved = resolveOpenAIOAuth(freshAuth);
+  const fresh = await readOpenAIAuth({ maxAgeMs: 0, bypassCache: true });
+  if (fresh.kind !== "auth") return null;
+  const freshResolved = resolveOpenAIOAuth(fresh.auth);
   if (
     freshResolved.state === "configured" &&
     (!freshResolved.expiresAt || freshResolved.expiresAt >= Date.now())
@@ -333,10 +387,18 @@ async function reReadOpenAIOAuth(): Promise<ConfiguredOpenAIOAuth | null> {
 export async function queryOpenAIStatus(
   options: { requestTimeoutMs?: number } = {},
 ): Promise<OpenAIResult> {
-  const auth = await readAuthFileCached({
-    maxAgeMs: DEFAULT_OPENAI_AUTH_CACHE_MAX_AGE_MS,
-  });
-  let resolvedAuth = resolveOpenAIOAuth(auth);
+  const read = await readOpenAIAuth({ maxAgeMs: DEFAULT_OPENAI_AUTH_CACHE_MAX_AGE_MS });
+  if (read.kind === "expired") {
+    // Host-owned credential: the host refreshes it on its next use; nothing to re-read here.
+    return { success: false, error: "Token expired", retryable: true };
+  }
+  if (read.kind === "unsupported-method") {
+    return {
+      success: false,
+      error: `Unsupported OpenAI login method "${sanitizeDisplayText(read.methodID)}"; usage status needs a Codex login`,
+    };
+  }
+  let resolvedAuth = resolveOpenAIOAuth(read.auth);
   if (resolvedAuth.state !== "configured") return null;
 
   if (resolvedAuth.expiresAt && resolvedAuth.expiresAt < Date.now()) {

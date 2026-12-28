@@ -231,7 +231,7 @@ type ParsedAuthProbe = {
   unsupportedCommand?: boolean;
 };
 
-type AnthropicAuthState =
+export type AnthropicAuthState =
   | {
       state: "ok";
       accessToken: string;
@@ -263,7 +263,42 @@ type AnthropicAuthState =
 const diagnosticsCache = new Map<string, AnthropicDiagnosticsCacheEntry>();
 const localDiagnosticsCache = new Map<string, AnthropicLocalDiagnosticsCacheEntry>();
 
+/**
+ * Optional auth source consulted before OpenCode auth.json (for example the V2 host's
+ * integration connection). Returning `undefined` means "no credential here" and falls back
+ * to the auth.json reader unchanged. Readers never refresh or persist tokens.
+ */
+export type AnthropicAuthStateReader = () => Promise<AnthropicAuthState | undefined>;
+
+let authStateReader: AnthropicAuthStateReader | undefined;
+
+/**
+ * Install (or clear with `undefined`) the auth state reader. Returns a restore function that
+ * clears the reader only if it is still the installed one, so overlapping owners cannot
+ * remove each other's reader.
+ */
+export function setAnthropicAuthStateReader(reader: AnthropicAuthStateReader | undefined): () => void {
+  authStateReader = reader;
+  diagnosticsCache.clear();
+  return () => {
+    if (authStateReader !== reader) return;
+    authStateReader = undefined;
+    diagnosticsCache.clear();
+  };
+}
+
+async function readOverrideAuthState(): Promise<AnthropicAuthState | undefined> {
+  if (!authStateReader) return undefined;
+  try {
+    return await authStateReader();
+  } catch {
+    return undefined;
+  }
+}
+
 async function readAnthropicAuthState(): Promise<AnthropicAuthState> {
+  const override = await readOverrideAuthState();
+  if (override) return override;
   const result: AnthropicAuthState = { state: "no-auth" };
   try {
     const auth = await readAuthFileCached({ maxAgeMs: 5_000 });
@@ -850,24 +885,33 @@ async function queryAnthropicStatusFromOAuthAccessToken(
   }
 
   if (response.status === 401 || response.status === 403) {
-    invalidateAuthFileCache();
     let freshAccessToken: string | null = null;
     let freshExpires: number | null = null;
-    try {
-      const freshAuth = await readAuthFileCached({ maxAgeMs: 0 });
-      const entry = (freshAuth as { anthropic?: unknown } | null)?.anthropic;
-      if (entry && typeof entry === "object") {
-        const oauth = entry as { type?: unknown; access?: unknown; expires?: unknown };
-        if (oauth.type === "oauth") {
-          const fresh = typeof oauth.access === "string" ? oauth.access.trim() : "";
-          if (fresh && fresh !== accessToken) {
-            freshAccessToken = fresh;
-            freshExpires = typeof oauth.expires === "number" ? oauth.expires : null;
+    const override = await readOverrideAuthState();
+    if (override) {
+      // The override owns the credential; never consult auth.json for it.
+      if (override.state === "ok" && override.accessToken !== accessToken) {
+        freshAccessToken = override.accessToken;
+        freshExpires = override.expires ?? null;
+      }
+    } else {
+      invalidateAuthFileCache();
+      try {
+        const freshAuth = await readAuthFileCached({ maxAgeMs: 0 });
+        const entry = (freshAuth as { anthropic?: unknown } | null)?.anthropic;
+        if (entry && typeof entry === "object") {
+          const oauth = entry as { type?: unknown; access?: unknown; expires?: unknown };
+          if (oauth.type === "oauth") {
+            const fresh = typeof oauth.access === "string" ? oauth.access.trim() : "";
+            if (fresh && fresh !== accessToken) {
+              freshAccessToken = fresh;
+              freshExpires = typeof oauth.expires === "number" ? oauth.expires : null;
+            }
           }
         }
+      } catch {
+        // Fall through to auth-expired.
       }
-    } catch {
-      // Fall through to auth-expired.
     }
 
     if (freshAccessToken && (freshExpires === null || Date.now() < freshExpires)) {

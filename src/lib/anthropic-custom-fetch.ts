@@ -88,7 +88,7 @@ function isInsecure(): boolean {
   return raw === "1" || raw === "true";
 }
 
-function rewriteOrigin(input: string | URL | Request): string | URL | Request {
+export function rewriteOrigin(input: string | URL | Request): string | URL | Request {
   const baseUrl = resolveBaseUrl();
   if (!baseUrl) return input;
   try {
@@ -108,7 +108,7 @@ function rewriteOrigin(input: string | URL | Request): string | URL | Request {
   }
 }
 
-function addBetaParam(input: string | URL | Request): string | URL | Request {
+export function addBetaParam(input: string | URL | Request): string | URL | Request {
   try {
     let reqUrl: URL | null = null;
     if (typeof input === "string" || input instanceof URL) {

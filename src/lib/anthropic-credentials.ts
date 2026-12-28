@@ -175,7 +175,7 @@ export function resetRefreshState(): void {
 // Token refresh via OAuth endpoint
 // ---------------------------------------------------------------------------
 
-async function refreshTokens(refreshToken: string): Promise<OAuthTokens> {
+export async function refreshTokens(refreshToken: string): Promise<OAuthTokens> {
   const body = new URLSearchParams({
     grant_type: "refresh_token",
     refresh_token: refreshToken,

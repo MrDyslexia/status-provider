@@ -1,4 +1,6 @@
 import { rm } from "fs/promises";
+import { tmpdir } from "os";
+import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { COMMAND_HANDLED_SENTINEL } from "../src/lib/command-handled.js";
@@ -136,12 +138,14 @@ describe("/status command behavior", () => {
   it("loads report configuration from the V2 plugin location", async () => {
     const { createStatusProviderRuntime } = await import("../src/plugin.js");
     const client = createClient();
-    const runtime = await createStatusProviderRuntime({ client } as any, { directory: "C:/isolated-project" });
+    // Must be absolute on every platform: non-absolute plugin locations are ignored.
+    const directory = join(tmpdir(), "isolated-project");
+    const runtime = await createStatusProviderRuntime({ client } as any, { directory });
     await runtime.runReport({ command: "pricing_refresh", sessionID: "s1", arguments: "unexpected" });
     expect(mocks.loadConfig).toHaveBeenCalledWith(
       client,
       expect.any(Object),
-      expect.objectContaining({ configRootDir: "C:/isolated-project" }),
+      expect.objectContaining({ configRootDir: directory }),
     );
   });
 

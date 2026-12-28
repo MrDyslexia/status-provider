@@ -80,6 +80,7 @@
     "@babel/core": "7.29.7",
     "@babel/preset-typescript": "7.29.7",
     "@opencode-ai/plugin": "1.17.15",
+    "@opencode/plugin": "2.6.7",
     "@types/node": "22.20.0",
     "babel-preset-solid": "1.9.12",
     "prettier": "3.8.4",
@@ -88,10 +89,10 @@
   },
   "dependencies": {
     "@clack/prompts": "1.6.0",
-    "@opentui/core": "0.2.16",
-    "@opentui/solid": "0.2.16",
+    "@opentui/core": "0.9.18",
+    "@opentui/solid": "0.9.18",
     "comment-json": "5.0.0",
-    "solid-js": "1.9.13",
+    "solid-js": "1.9.17",
     "xdg-basedir": "5.1.0"
   },
   "peerDependencies": {

@@ -95,6 +95,185 @@ describe("/status command behavior", () => {
     await rm(TEST_RUNTIME_ROOT, { recursive: true, force: true });
   });
 
+  it("returns independent private reports without injecting messages into the session", async () => {
+    const { createStatusProviderRuntime } = await import("../src/plugin.js");
+    const client = createClient();
+    const runtime = await createStatusProviderRuntime({ client } as any);
+
+    const [configReport, pricingReport] = await Promise.all([
+      runtime.runReport({ command: "status_config", sessionID: "same-session", arguments: "not-json" }),
+      runtime.runReport({ command: "pricing_refresh", sessionID: "same-session", arguments: "unexpected" }),
+    ]);
+
+    expect(configReport).toContain("Invalid arguments for /status_config");
+    expect(pricingReport).toContain("Invalid arguments for /pricing_refresh");
+    expect(client.session.prompt).not.toHaveBeenCalled();
+  });
+
+  it("serves a private report through the V2 RPC handler without injecting chat output", async () => {
+    const { createStatusProviderRuntime } = await import("../src/plugin.js");
+    const { registerReportRpc } = await import("../src/lib/v2-report-rpc.js");
+    const client = createClient();
+    const runtime = await createStatusProviderRuntime({ client } as any);
+    let report!: (input: unknown) => Promise<{ text: string }>;
+    await registerReportRpc({
+      location: { directory: "/project" },
+      session: { get: vi.fn().mockResolvedValue({ location: { directory: "/project" } }) },
+      rpc: {
+        register: vi.fn(async (_definition, handlers) => {
+          report = handlers.report;
+          return { dispose: vi.fn(), events: { emit: vi.fn() } };
+        }),
+      },
+    } as never, runtime.runReport, runtime.loadStatusSurfaces);
+    const result = await report({
+      command: "pricing_refresh", sessionID: "session", arguments: "unexpected",
+    });
+    expect(result.text).toContain("Invalid arguments for /pricing_refresh");
+    expect(client.session.prompt).not.toHaveBeenCalled();
+  });
+
+  it("loads report configuration from the V2 plugin location", async () => {
+    const { createStatusProviderRuntime } = await import("../src/plugin.js");
+    const client = createClient();
+    const runtime = await createStatusProviderRuntime({ client } as any, { directory: "C:/isolated-project" });
+    await runtime.runReport({ command: "pricing_refresh", sessionID: "s1", arguments: "unexpected" });
+    expect(mocks.loadConfig).toHaveBeenCalledWith(
+      client,
+      expect.any(Object),
+      expect.objectContaining({ configRootDir: "C:/isolated-project" }),
+    );
+  });
+
+  it("builds sidebar status surfaces on the server runtime for a session", async () => {
+    mocks.loadConfig.mockResolvedValue({
+      ...DEFAULT_CONFIG,
+      enabled: true,
+      enabledProviders: ["anthropic"],
+      showSessionTokens: false,
+    });
+    const provider = {
+      id: "anthropic",
+      isAvailable: vi.fn().mockResolvedValue(true),
+      matchesCurrentModel: () => true,
+      fetch: vi.fn().mockResolvedValue({
+        attempted: true,
+        entries: [{ name: "Claude 5h", group: "Claude", label: "5h:", percentRemaining: 75 }],
+        errors: [],
+      }),
+    };
+    mocks.getProviders.mockReturnValue([provider]);
+    const { createStatusProviderRuntime } = await import("../src/plugin.js");
+    const runtime = await createStatusProviderRuntime({ client: createClient() } as any);
+    const surfaces = await runtime.loadStatusSurfaces("s1");
+    expect(surfaces.sidebar.status).toBe("ready");
+    expect(surfaces.sidebar.lines.join("\n")).toContain("75%");
+    expect(provider.fetch).toHaveBeenCalled();
+    runtime.dispose();
+    await expect(runtime.loadStatusSurfaces("s1")).rejects.toThrow("Status Provider runtime is disposed");
+  });
+
+  it("rejects new private reports after the runtime is disposed", async () => {
+    const { createStatusProviderRuntime } = await import("../src/plugin.js");
+    const runtime = await createStatusProviderRuntime({ client: createClient() } as any);
+    runtime.dispose();
+    await expect(runtime.runReport({ command: "status", sessionID: "s1" }))
+      .rejects.toThrow("Status Provider runtime is disposed");
+  });
+
+  it("serves a report from the V2 server setup without model-visible messages", async () => {
+    const { default: server } = await import("../src/server-v2.js");
+    let report!: (input: unknown) => Promise<{ text: string }>;
+    const synthetic = vi.fn();
+    const dispose = vi.fn();
+    const context = {
+      location: { directory: "C:/isolated-project" },
+      session: {
+        get: vi.fn().mockResolvedValue({ location: { directory: "C:/isolated-project" } }),
+        synthetic,
+        hook: vi.fn().mockResolvedValue({ dispose: vi.fn() }),
+      },
+      provider: { list: vi.fn().mockResolvedValue({ data: [] }) },
+      integration: {
+        transform: async (edit: any) => {
+          edit({ method: { update: vi.fn() } });
+          return { dispose: vi.fn() };
+        },
+        connection: { active: vi.fn().mockResolvedValue(undefined), resolve: vi.fn() },
+      },
+      event: { subscribe: async function* () {} },
+      tool: { hook: vi.fn().mockResolvedValue({ dispose: vi.fn() }) },
+      rpc: {
+        register: vi.fn(async (_definition, handlers) => {
+          report = handlers.report;
+          return { dispose, events: { emit: vi.fn() } };
+        }),
+      },
+    };
+    const cleanup = await server.setup(context as never);
+    const result = await report({
+      command: "pricing_refresh", sessionID: "session", arguments: "unexpected",
+    });
+    expect(result.text).toContain("Invalid arguments for /pricing_refresh");
+    expect(synthetic).not.toHaveBeenCalled();
+    await cleanup?.();
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it("connects a V2 panel command to a private server report", async () => {
+    const { default: server } = await import("../src/server-v2.js");
+    const { default: tui } = await import("../src/tui-v2.js");
+    let report!: (input: unknown) => Promise<{ text: string }>;
+    let commands: Array<{ id: string; run: (input?: string) => Promise<void> }> = [];
+    const synthetic = vi.fn();
+    const location = { directory: "C:/isolated-project" };
+    const serverCleanup = await server.setup({
+      location,
+      session: {
+        get: vi.fn().mockResolvedValue({ location }), synthetic,
+        hook: vi.fn().mockResolvedValue({ dispose: vi.fn() }),
+      },
+      provider: { list: vi.fn().mockResolvedValue({ data: [] }) },
+      integration: {
+        transform: async (edit: any) => {
+          edit({ method: { update: vi.fn() } });
+          return { dispose: vi.fn() };
+        },
+        connection: { active: vi.fn().mockResolvedValue(undefined), resolve: vi.fn() },
+      },
+      event: { subscribe: async function* () {} },
+      tool: { hook: vi.fn().mockResolvedValue({ dispose: vi.fn() }) },
+      rpc: { register: vi.fn(async (_definition, handlers) => {
+        report = handlers.report;
+        return { dispose: vi.fn(), events: { emit: vi.fn() } };
+      }) },
+    } as never);
+    const callReport = vi.fn((input: unknown) => report(input));
+    const tuiCleanup = await tui.setup({
+      location,
+      client: { rpc: () => ({ report: callReport, events: { on: () => vi.fn() } }) },
+      data: { listen: () => vi.fn() },
+      keymap: { layer: (factory: () => { commands: typeof commands }) => { commands = factory().commands; } },
+      ui: {
+        slot: () => vi.fn(),
+        router: { current: () => ({ type: "session", sessionID: "session" }) },
+        panel: { open: () => true },
+        toast: { show: vi.fn() },
+      },
+    } as never);
+    await commands.find((item) => item.id === "status-provider.pricing_refresh")!.run("unexpected");
+    expect(callReport).toHaveBeenCalledWith(
+      { command: "pricing_refresh", sessionID: "session", arguments: "unexpected" },
+      { location },
+    );
+    await expect(callReport.mock.results[0]!.value).resolves.toEqual({
+      text: expect.stringContaining("Invalid arguments for /pricing_refresh"),
+    });
+    expect(synthetic).not.toHaveBeenCalled();
+    await tuiCleanup?.();
+    await serverCleanup?.();
+  });
+
   it("applies pricing snapshot selection from config on first use", async () => {
     mocks.loadConfig.mockResolvedValueOnce({
       ...DEFAULT_CONFIG,

@@ -1,0 +1,83 @@
+import { Plugin } from "@opencode/plugin";
+import type { Plugin as V1Plugin } from "@opencode-ai/plugin";
+import { createV2ClientAdapter } from "./lib/v2-client.js";
+import { registerAnthropicBrowserAuth } from "./lib/v2-anthropic-auth.js";
+import { registerAnthropicHttpHooks } from "./lib/v2-anthropic-http.js";
+import { subscribeOpenCodeStatusEvents } from "./lib/v2-events.js";
+import { registerReportRpc } from "./lib/v2-report-rpc.js";
+import { createStatusProviderRuntime } from "./plugin.js";
+import { setAnthropicAuthStateReader } from "./lib/anthropic.js";
+import { createV2AnthropicAuthStateReader } from "./lib/v2-anthropic-status-auth.js";
+
+/** V2 report server; not exported as the package entrypoint until migration is complete. */
+export default Plugin.define({
+  id: "status-provider",
+  async setup(context) {
+    const client = createV2ClientAdapter(context);
+    let registration: Awaited<ReturnType<typeof registerReportRpc>> | undefined;
+    let stopEvents: (() => void) | undefined;
+    let authRegistration: Awaited<ReturnType<typeof registerAnthropicBrowserAuth>> | undefined;
+    let stopHttp: (() => Promise<void>) | undefined;
+    let restoreAuthReader: (() => void) | undefined;
+    const runtime = await createStatusProviderRuntime(
+      { client: client as unknown as Parameters<V1Plugin>[0]["client"] },
+      {
+        directory: context.location.directory,
+        async notify(sessionID, toast) {
+          if (!registration) throw new Error("Status Provider RPC is not ready");
+          await registration.events.emit("toast", {
+            sessionID,
+            ...(context.location.workspaceID === undefined ? {} : { workspaceID: context.location.workspaceID }),
+            message: toast.message,
+            variant: toast.variant,
+            ...(toast.duration === undefined ? {} : { duration: toast.duration }),
+          });
+        },
+      },
+    );
+    try {
+      // Usage status reads the V2 connection's own OAuth credential, else falls back to V1 auth.json.
+      restoreAuthReader = setAnthropicAuthStateReader(createV2AnthropicAuthStateReader(context));
+      registration = await registerReportRpc(context, runtime.runReport, runtime.loadStatusSurfaces);
+      authRegistration = await registerAnthropicBrowserAuth(context);
+      stopHttp = await registerAnthropicHttpHooks(context);
+      stopEvents = subscribeOpenCodeStatusEvents(
+        context,
+        (event) => runtime.hooks.event({ event }),
+        () => console.error("[status-provider] Event subscription failed"),
+      );
+      const toolHook = await context.tool.hook("execute.after", async (event) => {
+        if (event.tool !== "question") return;
+        const metadata = event.status === "completed"
+          ? { status: "completed", ...event.result.metadata }
+          : { status: "error" };
+        await runtime.hooks["tool.execute.after"](
+          { tool: event.tool, sessionID: event.sessionID, callID: event.id },
+          {
+            title: event.status === "completed" ? "question" : "error",
+            output: event.status === "completed" && typeof event.result.content === "string"
+              ? event.result.content : "",
+            metadata,
+          },
+        );
+      });
+      return async () => {
+        stopEvents?.();
+        runtime.dispose();
+        await toolHook.dispose();
+        await stopHttp?.();
+        await authRegistration?.dispose();
+        await registration?.dispose();
+        restoreAuthReader?.();
+      };
+    } catch (error) {
+      stopEvents?.();
+      runtime.dispose();
+      await stopHttp?.();
+      await authRegistration?.dispose();
+      await registration?.dispose();
+      restoreAuthReader?.();
+      throw error;
+    }
+  },
+});

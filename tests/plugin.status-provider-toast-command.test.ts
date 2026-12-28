@@ -149,6 +149,31 @@ describe("/status-provider-toast command behavior", () => {
     expect(client.session.prompt).not.toHaveBeenCalled();
   });
 
+  it("routes V2 toast output with its session ID instead of using the V1 TUI client", async () => {
+    mocks.loadConfig.mockResolvedValueOnce({
+      ...DEFAULT_CONFIG, enabled: true, enabledProviders: ["openai"], showOnIdle: false,
+      showOnCompact: false, showOnQuestion: false, showSessionTokens: false, minIntervalMs: 60_000,
+    });
+    mocks.getProviders.mockReturnValue([{
+      id: "openai",
+      isAvailable: vi.fn().mockResolvedValue(true),
+      fetch: vi.fn().mockResolvedValue({
+        attempted: true, entries: [{ name: "OpenAI Pro", percentRemaining: 72 }], errors: [],
+      }),
+    }]);
+    const { createStatusProviderRuntime } = await import("../src/plugin.js");
+    const client = createClient({ modelID: "openai/gpt-5", providerID: "openai" });
+    const notify = vi.fn();
+    const runtime = await createStatusProviderRuntime({ client } as any, { notify });
+    await runtime.runReport({ command: "status-provider-toast", sessionID: "session-toast" });
+    expect(mocks.getProviders()[0].fetch).toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledWith("session-toast", expect.objectContaining({
+      message: expect.stringContaining("72% left"), variant: "info",
+    }));
+    expect(client.tui.showToast).not.toHaveBeenCalled();
+    runtime.dispose();
+  });
+
   it("calls the toast twice in a row without throttling, since it bypasses the interval cache", async () => {
     mocks.loadConfig.mockResolvedValueOnce({
       ...DEFAULT_CONFIG,

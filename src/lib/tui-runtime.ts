@@ -279,7 +279,7 @@ export async function resolveTuiCompactStatusRegistration(
 // than the sidebar, so it always filters down to the provider backing the
 // session's current model regardless of the global `onlyCurrentModel`
 // setting, which only governs the sidebar/toast surfaces.
-function shouldIncludeSessionMetaForSurfaces(config: StatusRuntimeContext["config"]): boolean {
+export function shouldIncludeSessionMetaForSurfaces(config: StatusRuntimeContext["config"]): boolean {
   return (
     config.onlyCurrentModel ||
     (config.tuiCompactStatus.enabled && config.tuiCompactStatus.sessionPrompt)
@@ -311,6 +311,17 @@ export async function loadTuiSessionStatusSurfaces(params: {
     includeSessionMeta: shouldIncludeSessionMetaForSurfaces,
   });
 
+  return buildSessionStatusSurfaces(runtime);
+}
+
+/**
+ * Build sidebar/compact surfaces from an already resolved runtime context. Shared by the V1
+ * TUI loader and the V2 server runtime; resolve the runtime with
+ * `includeSessionMeta: shouldIncludeSessionMetaForSurfaces` to keep the same behavior.
+ */
+export async function buildSessionStatusSurfaces(
+  runtime: StatusRuntimeContext,
+): Promise<TuiSessionStatusSurfaces> {
   const sidebarEnabled = isSessionSidebarEnabled(runtime);
   const compactEnabled = isSessionCompactEnabled(runtime);
 

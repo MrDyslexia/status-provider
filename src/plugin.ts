@@ -94,6 +94,11 @@ import {
 } from "./lib/anthropic-credentials.js";
 import { createCustomFetch, type AuthState } from "./lib/anthropic-custom-fetch.js";
 import { startIntro } from "./lib/anthropic-introspection.js";
+import {
+  buildSessionStatusSurfaces,
+  shouldIncludeSessionMetaForSurfaces,
+  type TuiSessionStatusSurfaces,
+} from "./lib/tui-runtime.js";
 
 // =============================================================================
 // Types
@@ -181,6 +186,7 @@ interface CommandExecuteInput {
   command: string;
   arguments?: string;
   sessionID: string;
+  deliver?: (sessionID: string, output?: string | null) => Promise<never>;
 }
 
 interface CommandExecuteOutput {
@@ -359,7 +365,17 @@ function isTokenReportCommand(cmd: string): cmd is TokenReportCommandId {
 /**
  * Main plugin export
  */
-export const StatusProviderPlugin: Plugin = async ({ client }) => {
+export const createStatusProviderRuntime = async (
+  { client }: Pick<Parameters<Plugin>[0], "client">,
+  runtimeOptions: {
+    directory?: string;
+    notify?: (sessionID: string, input: {
+      message: string;
+      variant: "info" | "success" | "warning" | "error";
+      duration?: number;
+    }) => void | Promise<void>;
+  } = {},
+) => {
   const typedClient = client as unknown as OpencodeClient;
 
   // ---------------------------------------------------------------------------
@@ -412,6 +428,7 @@ export const StatusProviderPlugin: Plugin = async ({ client }) => {
   let lastSessionTokenError: SessionTokenError | undefined;
 
   const deferredStatusRefreshes = new Map<string, DeferredStatusRefreshState>();
+  let disposed = false;
 
   function getDeferredStatusRefreshDelayMs(attempts: number): number {
     const index = Math.min(Math.max(0, attempts), DEFERRED_STATUS_REFRESH_DELAYS_MS.length - 1);
@@ -553,7 +570,7 @@ export const StatusProviderPlugin: Plugin = async ({ client }) => {
   }
 
   function getPluginRuntimeRootHints() {
-    const cwd = process.cwd();
+    const cwd = runtimeOptions.directory ?? process.cwd();
     const workspaceRoot = findGitWorktreeRoot(cwd) ?? cwd;
     const configRoot = getEffectiveConfigRoot(workspaceRoot);
     return {
@@ -1257,13 +1274,16 @@ export const StatusProviderPlugin: Plugin = async ({ client }) => {
 
       // Show toast
       try {
-        await typedClient.tui.showToast({
-          body: {
-            message: sanitizeDisplayText(message),
-            variant: "info",
-            duration: config.toastDurationMs,
-          },
-        });
+        const toast = {
+          message: sanitizeDisplayText(message),
+          variant: "info" as const,
+          duration: config.toastDurationMs,
+        };
+        if (runtimeOptions.notify) {
+          await runtimeOptions.notify(sessionID, toast);
+        } else {
+          await typedClient.tui.showToast({ body: toast });
+        }
         await log("Displayed status toast", { message, trigger });
       } catch (err) {
         await log("Failed to show toast", {
@@ -1555,10 +1575,11 @@ export const StatusProviderPlugin: Plugin = async ({ client }) => {
     // Force-fetch and force-show, bypassing the normal cache/interval throttling
     // so the popup toast appears immediately with fresh data.
     await showStatusProvider(sessionID, "manual.toast", { deferredRetry: true });
-    return await injectCommandOutputAndHandle(sessionID);
+    return await (input.deliver ?? injectCommandOutputAndHandle)(sessionID);
   }
 
   async function handleStatusSlashCommand(input: CommandExecuteInput): Promise<never> {
+    const deliver = input.deliver ?? injectCommandOutputAndHandle;
     const sessionID = input.sessionID;
     const generatedAtMs = Date.now();
     const sessionMeta = sessionID ? await getSessionModelMeta(sessionID) : undefined;
@@ -1571,24 +1592,24 @@ export const StatusProviderPlugin: Plugin = async ({ client }) => {
 
     if (!reportData) {
       if (!configLoaded) {
-        return await injectCommandOutputAndHandle(
+        return await deliver(
           sessionID,
           "Status unavailable (config not loaded, try again)",
         );
       }
       if (!runtime.config.enabled) {
-        return await injectCommandOutputAndHandle(
+        return await deliver(
           sessionID,
           "Status disabled in config (enabled: false)",
         );
       }
-      return await injectCommandOutputAndHandle(
+      return await deliver(
         sessionID,
         await buildStatusCommandUnavailableMessage(runtime),
       );
     }
 
-    return await injectCommandOutputAndHandle(
+    return await deliver(
       sessionID,
       formatStatusCommand({
         ...reportData,
@@ -1599,10 +1620,11 @@ export const StatusProviderPlugin: Plugin = async ({ client }) => {
   }
 
   async function handleStatusConfigSlashCommand(input: CommandExecuteInput): Promise<never> {
+    const deliver = input.deliver ?? injectCommandOutputAndHandle;
     const sessionID = input.sessionID;
     const parsed = parseOptionalJsonArgs(input.arguments);
     if (!parsed.ok) {
-      return await injectCommandOutputAndHandle(
+      return await deliver(
         sessionID,
         `Invalid arguments for /status_config\n\n${parsed.error}\n\nExamples:\n/status_config\n/status_config {"enabledProviders":"auto"}\n/status_config {"enabledProviders":["copilot","openai"]}\n/status_config {"providerOrder":["openai","copilot","anthropic"]}`
       );
@@ -1624,14 +1646,15 @@ export const StatusProviderPlugin: Plugin = async ({ client }) => {
       await refreshConfig();
     }
 
-    return await injectCommandOutputAndHandle(sessionID, result.output);
+    return await deliver(sessionID, result.output);
   }
 
   async function handlePricingRefreshSlashCommand(input: CommandExecuteInput): Promise<never> {
+    const deliver = input.deliver ?? injectCommandOutputAndHandle;
     const sessionID = input.sessionID;
     const generatedAtMs = Date.now();
     if ((input.arguments ?? "").trim()) {
-      return await injectCommandOutputAndHandle(
+      return await deliver(
         sessionID,
         "Invalid arguments for /pricing_refresh\n\nThis command does not accept arguments.\n\nUsage:\n/pricing_refresh",
       );
@@ -1643,7 +1666,7 @@ export const StatusProviderPlugin: Plugin = async ({ client }) => {
       snapshotSelection: config.pricingSnapshot.source,
       allowRefreshWhenSelectionBundled: true,
     });
-    return await injectCommandOutputAndHandle(
+    return await deliver(
       sessionID,
       buildPricingRefreshCommandOutput({
         result,
@@ -1656,6 +1679,7 @@ export const StatusProviderPlugin: Plugin = async ({ client }) => {
     input: CommandExecuteInput,
     command: TokenReportCommandId,
   ): Promise<never> {
+    const deliver = input.deliver ?? injectCommandOutputAndHandle;
     const sessionID = input.sessionID;
     const untilMs = Date.now();
     const generatedAtMs = Date.now();
@@ -1666,7 +1690,7 @@ export const StatusProviderPlugin: Plugin = async ({ client }) => {
       if (spec.kind === "between") {
         const parsed = parseStatusBetweenArgs(input.arguments);
         if (!parsed.ok) {
-          return await injectCommandOutputAndHandle(
+          return await deliver(
             sessionID,
             `Invalid arguments for /${spec.id}\n\n${parsed.error}\n\nExpected: /${spec.id} YYYY-MM-DD YYYY-MM-DD\nExample: /${spec.id} 2026-01-01 2026-01-15`,
           );
@@ -1674,7 +1698,7 @@ export const StatusProviderPlugin: Plugin = async ({ client }) => {
 
         const sinceMs = startOfLocalDayMs(parsed.startYmd);
         const rangeUntilMs = startOfNextLocalDayMs(parsed.endYmd);
-        return await injectCommandOutputAndHandle(
+        return await deliver(
           sessionID,
           await buildStatusStatsReport({
             title: spec.titleForRange(parsed.startYmd, parsed.endYmd),
@@ -1723,7 +1747,7 @@ export const StatusProviderPlugin: Plugin = async ({ client }) => {
           break;
       }
 
-      return await injectCommandOutputAndHandle(
+      return await deliver(
         sessionID,
         await buildStatusStatsReport({
           title: spec.title,
@@ -1742,7 +1766,7 @@ export const StatusProviderPlugin: Plugin = async ({ client }) => {
       );
     } catch (err) {
       if (err instanceof SessionNotFoundError) {
-        return await injectCommandOutputAndHandle(
+        return await deliver(
           sessionID,
           buildTokenReportUnavailableOutput({
             command: spec.template,
@@ -1756,11 +1780,12 @@ export const StatusProviderPlugin: Plugin = async ({ client }) => {
   }
 
   async function handleStatusProviderInfoSlashCommand(input: CommandExecuteInput): Promise<never> {
+    const deliver = input.deliver ?? injectCommandOutputAndHandle;
     const sessionID = input.sessionID;
     const generatedAtMs = Date.now();
     const parsed = parseOptionalJsonArgs(input.arguments);
     if (!parsed.ok) {
-      return await injectCommandOutputAndHandle(
+      return await deliver(
         sessionID,
         `Invalid arguments for /status-provider-info\n\n${parsed.error}\n\nExample:\n/status-provider-info {"refreshGoogleTokens": true}`,
       );
@@ -1774,7 +1799,7 @@ export const StatusProviderPlugin: Plugin = async ({ client }) => {
       sessionID,
       generatedAtMs,
     });
-    return await injectCommandOutputAndHandle(sessionID, out);
+    return await deliver(sessionID, out);
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1956,7 +1981,7 @@ export const StatusProviderPlugin: Plugin = async ({ client }) => {
   };
 
   // Return hook implementations
-  return {
+  const hooks = {
     auth: anthropicAuthHook,
 
     // -------------------------------------------------------------------------
@@ -2166,4 +2191,42 @@ export const StatusProviderPlugin: Plugin = async ({ client }) => {
       }
     },
   };
+
+  async function runReport(input: Omit<CommandExecuteInput, "deliver">): Promise<string | undefined> {
+    if (disposed) throw new Error("Status Provider runtime is disposed");
+    let output: string | undefined;
+    await hooks["command.execute.before"](
+      {
+        ...input,
+        deliver: async (_sessionID, value) => {
+          output = value == null ? undefined : sanitizeDisplayText(value);
+          handled();
+        },
+      },
+      { parts: [] },
+    );
+    return output;
+  }
+
+  /** Build the sidebar/compact status surfaces for a session (V2 TUI reads them over RPC). */
+  async function loadStatusSurfaces(sessionID: string): Promise<TuiSessionStatusSurfaces> {
+    if (disposed) throw new Error("Status Provider runtime is disposed");
+    const runtime = await resolvePluginRuntimeContext({
+      sessionID,
+      includeSessionMeta: shouldIncludeSessionMetaForSurfaces,
+    });
+    return buildSessionStatusSurfaces(runtime);
+  }
+
+  function dispose(): void {
+    disposed = true;
+    for (const sessionID of deferredStatusRefreshes.keys()) {
+      clearDeferredStatusRefresh(sessionID);
+    }
+  }
+
+  return { hooks, runReport, loadStatusSurfaces, dispose };
 };
+
+export const StatusProviderPlugin: Plugin = async (input) =>
+  (await createStatusProviderRuntime(input)).hooks;

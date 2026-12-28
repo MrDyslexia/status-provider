@@ -12,7 +12,7 @@ import {
 import { resolveStatusFormatStyle, getStatusFormatStyleLabel } from "./status-format-style.js";
 import { formatStatusRows } from "./format.js";
 import { TUI_SIDEBAR_LAYOUT, TUI_SIDEBAR_MAX_WIDTH } from "./tui-sidebar-format.js";
-import { createCliStatusClient } from "./cli-show.js";
+import { createCliStatusClient } from "./cli-status-client.js";
 import type { StatusProviderConfig } from "./types.js";
 import type { StatusProviderContext, StatusProviderEntry } from "./entries.js";
 

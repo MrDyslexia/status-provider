@@ -1,42 +1,45 @@
-import { resolve } from "path";
-
-import type { StatusRuntimeClient } from "./status-runtime-context.js";
-import type { StatusProviderConfig } from "./types.js";
-
-import { formatStatusRows } from "./format.js";
-import { getStatusProviderShape } from "./provider-metadata.js";
-import { findGitWorktreeRoot, getEffectiveConfigRoot } from "./config-file-utils.js";
+import { sanitizeSingleLineDisplayText } from "./display-sanitize.js";
 import {
-  loadConfiguredOpenCodeConfig,
-  loadConfiguredProviderIds,
-} from "./opencode-config-providers.js";
-import { resolveStatusFormatStyle } from "./status-format-style.js";
-import { getPackageVersion } from "./version.js";
-import { collectStatusRenderData } from "./status-render-data.js";
-import { sanitizeStatusRenderData } from "./display-sanitize.js";
-import {
-  createStatusRuntimeRequestContext,
-  resolveStatusRuntimeContext,
-} from "./status-runtime-context.js";
+  createOpencodeRunner,
+  describeOpencodeFailure,
+  OPENCODE_MISSING_MESSAGE,
+  type OpencodeRunner,
+} from "./opencode-cli.js";
 
 export interface RunCliShowCommandOptions {
   argv?: string[];
-  cwd?: string;
   stdout?: Pick<NodeJS.WriteStream, "write">;
   stderr?: Pick<NodeJS.WriteStream, "write">;
+  runOpencode?: OpencodeRunner;
 }
 
 type ParsedShowArgs =
   | { ok: true; providerId?: string; help: boolean }
   | { ok: false; error: string };
 
+interface AuthConnection {
+  label?: string;
+  type?: string;
+  method?: string;
+}
+
+interface AuthIntegration {
+  id: string;
+  name?: string;
+  connections: AuthConnection[];
+}
+
+const AUTH_LIST_ARGS = ["auth", "list", "--format", "json"] as const;
+
 const SHOW_USAGE = [
   "Usage:",
-  "  npx status-provider show [--provider <provider-id>]",
+  "  npx status-provider show [--provider <integration-id>]",
+  "",
+  "Prints which OpenCode integrations are connected (from `opencode auth list`).",
   "",
   "Options:",
-  "  --provider <provider-id>  Show status for one provider",
-  "  --help, -h                Show help",
+  "  --provider <integration-id>  Show one integration only",
+  "  --help, -h                   Show help",
 ].join("\n");
 
 function parseShowArgs(argv: string[]): ParsedShowArgs {
@@ -84,61 +87,56 @@ function parseShowArgs(argv: string[]): ParsedShowArgs {
   return { ok: true, providerId, help: false };
 }
 
-function cloneCliConfig(config: StatusProviderConfig): StatusProviderConfig {
-  return {
-    ...config,
-    enabledProviders: Array.isArray(config.enabledProviders)
-      ? [...config.enabledProviders]
-      : config.enabledProviders,
-    googleModels: [...config.googleModels],
-    opencodeGoWindows: [...config.opencodeGoWindows],
-    pricingSnapshot: { ...config.pricingSnapshot },
-    layout: { ...config.layout },
-    showSessionTokens: false,
-  };
+function optionalString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value : undefined;
 }
 
-function resolveCliRoots(cwd: string): { workspaceRoot: string; configRoot: string; fallbackDirectory: string } {
-  const fallbackDirectory = resolve(cwd);
-  const worktreeRoot = findGitWorktreeRoot(fallbackDirectory) ?? fallbackDirectory;
-  const configRoot = getEffectiveConfigRoot(worktreeRoot);
-  return {
-    workspaceRoot: worktreeRoot,
-    configRoot,
-    fallbackDirectory,
-  };
+/** Parses the `opencode auth list --format json` list; returns undefined for any other shape. */
+function parseAuthList(raw: string): AuthIntegration[] | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(parsed)) return undefined;
+
+  const integrations: AuthIntegration[] = [];
+  for (const item of parsed) {
+    if (!item || typeof item !== "object") return undefined;
+    const record = item as Record<string, unknown>;
+    const id = optionalString(record.id);
+    if (!id) return undefined;
+    const connections = Array.isArray(record.connections) ? record.connections : [];
+    integrations.push({
+      id,
+      name: optionalString(record.name),
+      connections: connections
+        .filter((connection): connection is Record<string, unknown> =>
+          Boolean(connection) && typeof connection === "object",
+        )
+        .map((connection) => ({
+          label: optionalString(connection.label),
+          type: optionalString(connection.type),
+          method: optionalString(connection.method),
+        })),
+    });
+  }
+  return integrations;
 }
 
-export function createCliStatusClient(params: { configRootDir: string }): StatusRuntimeClient {
-  let configPromise: Promise<Record<string, unknown>> | undefined;
-  let providerIdsPromise: Promise<string[]> | undefined;
-
-  return {
-    config: {
-      get: async () => {
-        configPromise ??= loadConfiguredOpenCodeConfig({
-          configRootDir: params.configRootDir,
-        });
-        return {
-          data: (await configPromise) as {
-            experimental?: { statusProvider?: Partial<StatusProviderConfig> };
-            model?: string;
-          },
-        };
-      },
-      providers: async () => {
-        providerIdsPromise ??= loadConfiguredProviderIds({
-          configRootDir: params.configRootDir,
-        });
-        const ids = await providerIdsPromise;
-        return {
-          data: {
-            providers: ids.map((id) => ({ id })),
-          },
-        };
-      },
-    },
-  };
+function formatIntegration(integration: AuthIntegration): string[] {
+  const id = sanitizeSingleLineDisplayText(integration.id);
+  const name = integration.name ? sanitizeSingleLineDisplayText(integration.name) : undefined;
+  const lines = [`  ${name && name !== id ? `${name} (${id})` : id}`];
+  for (const connection of integration.connections) {
+    const label = connection.label ? sanitizeSingleLineDisplayText(connection.label) : "(unnamed)";
+    const kinds = [connection.type, connection.method]
+      .filter((value): value is string => Boolean(value))
+      .map((value) => sanitizeSingleLineDisplayText(value));
+    lines.push(`    - ${label}${kinds.length > 0 ? ` [${kinds.join(", ")}]` : ""}`);
+  }
+  return lines;
 }
 
 function writeLine(stream: Pick<NodeJS.WriteStream, "write">, message: string): void {
@@ -162,69 +160,57 @@ export async function runCliShowCommand(options: RunCliShowCommandOptions = {}):
     return 0;
   }
 
-  const providerId = parsed.providerId ? getStatusProviderShape(parsed.providerId)?.id : undefined;
-  if (parsed.providerId && !providerId) {
-    writeLine(stderr, `Unknown provider: ${parsed.providerId}`);
-    return 1;
-  }
-
   try {
-    const roots = resolveCliRoots(options.cwd ?? process.cwd());
-    const client = createCliStatusClient({ configRootDir: roots.configRoot });
-    const runtime = await resolveStatusRuntimeContext({
-      client,
-      roots,
-      includeSessionMeta: false,
-    });
-
-    if (!runtime.config.enabled) {
-      writeLine(stderr, "Status disabled in config (enabled: false).");
+    const run = options.runOpencode ?? createOpencodeRunner();
+    const result = await run(AUTH_LIST_ARGS);
+    if (result.kind === "missing") {
+      writeLine(stderr, OPENCODE_MISSING_MESSAGE);
+      return 1;
+    }
+    if (result.code !== 0) {
+      for (const line of describeOpencodeFailure(AUTH_LIST_ARGS, result.code, result.stderr)) {
+        writeLine(stderr, line);
+      }
       return 1;
     }
 
-    const config = cloneCliConfig(runtime.config);
-    if (providerId) {
-      config.enabledProviders = [providerId];
-    }
-
-    const result = await collectStatusRenderData({
-      client: runtime.client,
-      config,
-      configMeta: runtime.configMeta,
-      request: createStatusRuntimeRequestContext(runtime),
-      surfaceExplicitProviderIssues: true,
-      formatStyle: resolveStatusFormatStyle(config.formatStyle),
-      providers: runtime.providers,
-    });
-
-    if (!result.data) {
-      writeLine(stderr, "No status data available.");
+    const integrations = parseAuthList(result.stdout);
+    if (!integrations) {
+      writeLine(
+        stderr,
+        "`opencode auth list --format json` returned output that is not the expected JSON list.",
+      );
       return 1;
     }
 
-    const data = sanitizeStatusRenderData(result.data);
-    const version = (await getPackageVersion()) ?? "";
-    const output = formatStatusRows({
-      version,
-      layout: config.layout,
-      entries: data.entries,
-      errors: data.errors,
-      style: resolveStatusFormatStyle(config.formatStyle),
-      percentDisplayMode: config.percentDisplayMode,
-      textVariant: config.textVariant,
-      providerNameVariant: config.providerNameVariant,
-      percentVariant: config.percentVariant,
-      colorVariant: config.colorVariant,
-      alignmentVariant: config.alignmentVariant,
-    });
-
-    if (!output.trim()) {
-      writeLine(stderr, "No status data available.");
+    const connected = integrations.filter((integration) => integration.connections.length > 0);
+    if (connected.length === 0) {
+      writeLine(
+        stderr,
+        "No OpenCode integrations are connected. Connect one with `opencode auth login`.",
+      );
       return 1;
     }
 
-    writeLine(stdout, output);
-    return data.entries.length > 0 ? 0 : 1;
+    let selected = connected;
+    if (parsed.providerId) {
+      const wanted = parsed.providerId.toLowerCase();
+      selected = connected.filter((integration) => integration.id.toLowerCase() === wanted);
+      if (selected.length === 0) {
+        const ids = connected.map((integration) => sanitizeSingleLineDisplayText(integration.id));
+        writeLine(
+          stderr,
+          `Integration "${sanitizeSingleLineDisplayText(parsed.providerId)}" is not connected. Connected: ${ids.join(", ")}.`,
+        );
+        return 1;
+      }
+    }
+
+    writeLine(
+      stdout,
+      ["Connected OpenCode integrations:", ...selected.flatMap(formatIntegration)].join("\n"),
+    );
+    return 0;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     writeLine(stderr, `Failed to show status: ${message}`);

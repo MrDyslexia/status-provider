@@ -9,17 +9,19 @@ import { runInitInstaller } from "../lib/init-installer.js";
 const USAGE = [
   "Usage:",
   "  npx status-provider init",
-  "  npx status-provider show [--provider <provider-id>]",
+  "  npx status-provider show [--provider <integration-id>]",
   "  npx status-provider config [--dry-run]",
-  "  npx status-provider update [--global|--project] [--dry-run]",
+  "  npx status-provider update [--dry-run]",
   "  npx status-provider --help",
   "",
-  "Commands:",
-  "  init    Run the interactive status-provider installer",
-  "  show    Print a quick status glance",
+  "Commands (OpenCode V2):",
+  "  init    Interactive installer: registers the plugin with",
+  "          `opencode plugin add status-provider` and writes status-provider/config.json",
+  "  show    Print which OpenCode integrations are connected (`opencode auth list`)",
   "  config  Interactive config editor for enabled providers and display order",
   "          --dry-run preview changes without saving",
-  "  update  Pin configured OpenCode plugin entries to the latest npm version",
+  "  update  Update the plugin with `opencode plugin update status-provider`",
+  "          --dry-run print the command without running it",
 ].join("\n");
 
 function printUsage(): void {

@@ -3,16 +3,15 @@ import { readFile } from "fs/promises";
 import { basename } from "path";
 
 import { writeJsonAtomic } from "./atomic-json.js";
-import {
-  dedupeNonEmptyStrings,
-  extractPluginSpecsFromParsedConfig,
-  getPluginSpecFromEntry,
-  isStatusPluginSpec,
-  resolveEditableConfigPath,
-  findGitWorktreeRoot,
-  type ConfigFileFormat,
-} from "./config-file-utils.js";
+import { dedupeNonEmptyStrings, findGitWorktreeRoot } from "./config-file-utils.js";
 import { parseJsonOrJsonc } from "./jsonc.js";
+import {
+  createOpencodeRunner,
+  describeOpencodeFailure,
+  formatOpencodeCommand,
+  OPENCODE_MISSING_MESSAGE,
+  type OpencodeRunner,
+} from "./opencode-cli.js";
 import { getOpencodeRuntimeDirCandidates } from "./opencode-runtime-paths.js";
 import {
   STATUS_PROVIDER_SHAPES,
@@ -29,8 +28,8 @@ import { getStatusProviderConfigPath, STATUS_PROVIDER_CONFIG_RELATIVE_PATH } fro
 import type { StatusProviderConfig } from "./types.js";
 
 const STATUS_PLUGIN_SPEC = "status-provider";
-const OPENCODE_SCHEMA_URL = "https://opencode.ai/config.json";
-const TUI_SCHEMA_URL = "https://opencode.ai/tui.json";
+/** OpenCode V2 registers plugins globally through its own CLI instead of config edits. */
+const PLUGIN_ADD_ARGS = ["plugin", "add", STATUS_PLUGIN_SPEC] as const;
 const GITHUB_REPO_URL = "https://github.com/MrDyslexia/status-provider";
 const GITHUB_STAR_NOTE = `if this helps, stars are appreciated: ${GITHUB_REPO_URL}`;
 
@@ -63,12 +62,10 @@ export interface InitInstallerQuickSetupNote {
 }
 
 export interface PlannedConfigEdit {
-  kind: "opencode" | "tui" | "status";
+  kind: "status";
   path: string;
   existed: boolean;
-  format: ConfigFileFormat;
   changed: boolean;
-  addedPlugins: string[];
   addedKeys: string[];
   updatedKeys: string[];
   skippedValues: string[];
@@ -80,6 +77,8 @@ export interface PlannedConfigEdit {
 export interface InitInstallerPlan {
   selections: InitInstallerSelections;
   baseDir: string;
+  /** Arguments for `opencode` that register the plugin (OpenCode V2). */
+  pluginCommand: string[];
   edits: PlannedConfigEdit[];
   warnings: string[];
   quickSetupNotes: InitInstallerQuickSetupNote[];
@@ -115,7 +114,6 @@ type PromptOption = {
 type NormalizedStatusUiIntent = {
   choices: InitStatusUiChoice[];
   enableToast: boolean;
-  installTuiPlugin: boolean;
   enableSidebarPanel: boolean;
   enableCompactStatus: boolean;
 };
@@ -196,7 +194,6 @@ function normalizeStatusUiIntent(selections: InitInstallerSelections): Normalize
   return {
     choices,
     enableToast: choices.includes("toast"),
-    installTuiPlugin: enableSidebarPanel || enableCompactStatus,
     enableSidebarPanel,
     enableCompactStatus,
   };
@@ -264,101 +261,6 @@ function pushSkippedIfChanged(
   if (!jsonEqual(existingValue, desiredValue)) {
     edit.skippedValues.push(`${pathLabel} preserved existing value`);
   }
-}
-
-function ensureSchema(root: JsonObject, schemaUrl: string, edit: PlannedConfigEdit): void {
-  if (!hasOwnKey(root, "$schema")) {
-    root.$schema = schemaUrl;
-    edit.changed = true;
-    edit.addedKeys.push("$schema");
-    return;
-  }
-
-  pushSkippedIfChanged(edit, "$schema", root.$schema, schemaUrl);
-}
-
-function appendStatusPluginIfMissing(params: {
-  container: unknown[];
-  pathLabel: string;
-  kind: "opencode" | "tui";
-  edit: PlannedConfigEdit;
-}): void {
-  const alreadyConfigured = params.container.some((entry) => {
-    const spec = getPluginSpecFromEntry(entry);
-    return typeof spec === "string" && isStatusPluginSpec(spec, params.kind);
-  });
-
-  if (alreadyConfigured) {
-    params.edit.skippedValues.push(`${params.pathLabel} already includes ${STATUS_PLUGIN_SPEC}`);
-    return;
-  }
-
-  params.container.push(STATUS_PLUGIN_SPEC);
-  params.edit.changed = true;
-  params.edit.addedPlugins.push(`${params.pathLabel}: ${STATUS_PLUGIN_SPEC}`);
-}
-
-function ensureTopLevelPluginArray(root: JsonObject, edit: PlannedConfigEdit): unknown[] {
-  if (!hasOwnKey(root, "plugin")) {
-    const next: unknown[] = [];
-    root.plugin = next;
-    edit.changed = true;
-    return next;
-  }
-
-  if (!Array.isArray(root.plugin)) {
-    throw new InitInstallerError(
-      `Cannot update ${edit.kind} config because plugin is not an array.`,
-      { path: edit.path },
-    );
-  }
-
-  return root.plugin;
-}
-
-function ensureTuiPluginArray(
-  root: JsonObject,
-  edit: PlannedConfigEdit,
-): {
-  container: unknown[];
-  pathLabel: string;
-} {
-  if (isPlainObject(root.tui) && hasOwnKey(root.tui, "plugin")) {
-    const tuiRoot = root.tui as JsonObject;
-    if (!Array.isArray(tuiRoot.plugin)) {
-      throw new InitInstallerError(
-        `Cannot update ${edit.kind} config because tui.plugin is not an array.`,
-        { path: edit.path },
-      );
-    }
-
-    return {
-      container: tuiRoot.plugin,
-      pathLabel: "tui.plugin",
-    };
-  }
-
-  if (hasOwnKey(root, "plugin")) {
-    if (!Array.isArray(root.plugin)) {
-      throw new InitInstallerError(
-        `Cannot update ${edit.kind} config because plugin is not an array.`,
-        { path: edit.path },
-      );
-    }
-
-    return {
-      container: root.plugin,
-      pathLabel: "plugin",
-    };
-  }
-
-  const next: unknown[] = [];
-  root.plugin = next;
-  edit.changed = true;
-  return {
-    container: next,
-    pathLabel: "plugin",
-  };
 }
 
 function addSettingIfMissing(
@@ -476,13 +378,10 @@ function planTuiCompactStatusConfig(params: {
   );
 }
 
-async function readExistingConfig(params: {
-  path: string;
-  format: ConfigFileFormat;
-}): Promise<JsonObject> {
+async function readExistingConfig(params: { path: string }): Promise<JsonObject> {
   try {
     const content = await readFile(params.path, "utf-8");
-    const parsed = parseJsonOrJsonc(content, params.format === "jsonc");
+    const parsed = parseJsonOrJsonc(content, false);
     if (!isPlainObject(parsed)) {
       throw new InitInstallerError("Existing config root must be a JSON object.", {
         path: params.path,
@@ -523,46 +422,6 @@ function buildQuickSetupNotes(selections: InitInstallerSelections): InitInstalle
     }));
 }
 
-async function planOpencodeEdit(params: {
-  selections: InitInstallerSelections;
-  baseDir: string;
-}): Promise<PlannedConfigEdit> {
-  const target = resolveEditableConfigPath({ dir: params.baseDir, kind: "opencode" });
-  const edit: PlannedConfigEdit = {
-    kind: "opencode",
-    path: target.path,
-    existed: target.existed,
-    format: target.format,
-    changed: false,
-    addedPlugins: [],
-    addedKeys: [],
-    updatedKeys: [],
-    skippedValues: [],
-    warnings:
-      target.format === "jsonc"
-        ? ["Existing JSONC comments/trailing commas will be stripped."]
-        : [],
-  };
-
-  const root = target.existed ? await readExistingConfig(target) : {};
-
-  ensureSchema(root, OPENCODE_SCHEMA_URL, edit);
-
-  const plugin = ensureTopLevelPluginArray(root, edit);
-  appendStatusPluginIfMissing({
-    container: plugin,
-    pathLabel: "plugin",
-    kind: "opencode",
-    edit,
-  });
-
-  if (edit.changed) {
-    edit.nextData = root;
-  }
-
-  return edit;
-}
-
 async function planStatusConfigEdit(params: {
   selections: InitInstallerSelections;
   statusUiIntent: NormalizedStatusUiIntent;
@@ -574,16 +433,14 @@ async function planStatusConfigEdit(params: {
     kind: "status",
     path,
     existed,
-    format: "json",
     changed: false,
-    addedPlugins: [],
     addedKeys: [],
     updatedKeys: [],
     skippedValues: [],
     warnings: [],
   };
 
-  const statusProvider = existed ? await readExistingConfig({ path, format: "json" }) : {};
+  const statusProvider = existed ? await readExistingConfig({ path }) : {};
 
   if (!existed) {
     edit.changed = true;
@@ -647,50 +504,6 @@ async function planStatusConfigEdit(params: {
   return edit;
 }
 
-async function planTuiEdit(params: {
-  selections: InitInstallerSelections;
-  baseDir: string;
-}): Promise<PlannedConfigEdit> {
-  const target = resolveEditableConfigPath({ dir: params.baseDir, kind: "tui" });
-  const edit: PlannedConfigEdit = {
-    kind: "tui",
-    path: target.path,
-    existed: target.existed,
-    format: target.format,
-    changed: false,
-    addedPlugins: [],
-    addedKeys: [],
-    updatedKeys: [],
-    skippedValues: [],
-    warnings:
-      target.format === "jsonc"
-        ? ["Existing JSONC comments/trailing commas will be stripped."]
-        : [],
-  };
-
-  const root = target.existed ? await readExistingConfig(target) : {};
-  ensureSchema(root, TUI_SCHEMA_URL, edit);
-
-  const existingPluginSpecs = extractPluginSpecsFromParsedConfig(root);
-  if (existingPluginSpecs.some((spec) => isStatusPluginSpec(spec, "tui"))) {
-    edit.skippedValues.push(`tui config already includes ${STATUS_PLUGIN_SPEC}`);
-  } else {
-    const pluginTarget = ensureTuiPluginArray(root, edit);
-    appendStatusPluginIfMissing({
-      container: pluginTarget.container,
-      pathLabel: pluginTarget.pathLabel,
-      kind: "tui",
-      edit,
-    });
-  }
-
-  if (edit.changed) {
-    edit.nextData = root;
-  }
-
-  return edit;
-}
-
 function buildPlanSummary(plan: InitInstallerPlan): string[] {
   const statusUiIntent = normalizeStatusUiIntent(plan.selections);
   const lines: string[] = [
@@ -713,13 +526,14 @@ function buildPlanSummary(plan: InitInstallerPlan): string[] {
     );
   }
 
+  lines.push(
+    `run: ${formatOpencodeCommand(plan.pluginCommand)} (registers the plugin in the global OpenCode config)`,
+  );
+
   for (const edit of plan.edits) {
     const mode = !edit.existed ? "create" : edit.changed ? "update" : "unchanged";
     lines.push(`${mode}: ${edit.path}`);
 
-    for (const plugin of edit.addedPlugins) {
-      lines.push(`  + plugin ${plugin}`);
-    }
     for (const key of edit.addedKeys) {
       lines.push(`  + ${key}`);
     }
@@ -800,17 +614,7 @@ export async function planInitInstaller(params: {
     env: params.env,
     homeDir: params.homeDir,
   });
-  const statusEdit = await planStatusConfigEdit({ selections, statusUiIntent, baseDir });
-  const edits = [
-    await planOpencodeEdit({
-      selections,
-      baseDir,
-    }),
-    statusEdit,
-  ];
-  if (statusUiIntent.installTuiPlugin) {
-    edits.push(await planTuiEdit({ selections, baseDir }));
-  }
+  const edits = [await planStatusConfigEdit({ selections, statusUiIntent, baseDir })];
 
   const quickSetupNotes = buildQuickSetupNotes(selections);
   const warnings = edits.flatMap((edit) => edit.warnings);
@@ -818,6 +622,7 @@ export async function planInitInstaller(params: {
   const plan: InitInstallerPlan = {
     selections,
     baseDir,
+    pluginCommand: [...PLUGIN_ADD_ARGS],
     edits,
     warnings,
     quickSetupNotes,
@@ -862,8 +667,8 @@ async function promptForSelections(
   const scope = await prompts.select({
     message: "Install scope",
     options: [
-      { label: "Project config", value: "project", hint: "install only for this repo/worktree" },
-      { label: "Global OpenCode config", value: "global", hint: "install for all projects using your global config" },
+      { label: "Project config", value: "project", hint: "status-provider/config.json for this repo/worktree" },
+      { label: "Global OpenCode config", value: "global", hint: "status-provider/config.json in your global OpenCode config dir" },
     ],
   });
   if (prompts.isCancel(scope)) return null;
@@ -955,6 +760,7 @@ export async function runInitInstaller(params?: {
   env?: NodeJS.ProcessEnv;
   homeDir?: string;
   prompts?: PromptAdapter;
+  runOpencode?: OpencodeRunner;
 }): Promise<number> {
   const prompts = params?.prompts ?? ((await import("@clack/prompts")) as unknown as PromptAdapter);
 
@@ -978,11 +784,6 @@ export async function runInitInstaller(params?: {
       prompts.log.info(line);
     }
 
-    if (!plan.edits.some((edit) => edit.changed)) {
-      prompts.outro(`No changes needed — ${GITHUB_STAR_NOTE}`);
-      return 0;
-    }
-
     const confirmed = await prompts.confirm({
       message: "Apply these changes?",
       initialValue: true,
@@ -991,6 +792,28 @@ export async function runInitInstaller(params?: {
       prompts.outro("Cancelled");
       return 0;
     }
+
+    const run = params?.runOpencode ?? createOpencodeRunner();
+    const registration = await run(plan.pluginCommand);
+    if (registration.kind === "missing") {
+      prompts.log.error(OPENCODE_MISSING_MESSAGE);
+      prompts.outro("Status init failed");
+      return 1;
+    }
+    if (registration.code !== 0) {
+      for (const line of describeOpencodeFailure(
+        plan.pluginCommand,
+        registration.code,
+        registration.stderr,
+      )) {
+        prompts.log.error(line);
+      }
+      prompts.outro("Status init failed");
+      return 1;
+    }
+    prompts.log.success(
+      `Registered ${STATUS_PLUGIN_SPEC} with \`${formatOpencodeCommand(plan.pluginCommand)}\``,
+    );
 
     const result = await applyInitInstallerPlan(plan);
     for (const path of result.writtenPaths) {

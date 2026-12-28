@@ -35,6 +35,32 @@ describe("tui dist packaging", () => {
     expect(await exists(distJsxMap)).toBe(false);
   });
 
+  it("ships the compiled V2 TUI without raw JSX artifacts", async () => {
+    expect(await exists(new URL("../dist/tui-v2.js", import.meta.url))).toBe(true);
+    expect(await exists(new URL("../dist/tui-v2.jsx", import.meta.url))).toBe(false);
+    expect(await exists(new URL("../dist/tui-v2.jsx.map", import.meta.url))).toBe(false);
+  });
+
+  it("loads the compiled V2 TUI entrypoint", async () => {
+    const mod = await import("../dist/tui-v2.js");
+    expect(mod.default.id).toBe("status-provider");
+    expect(typeof mod.default.setup).toBe("function");
+  });
+
+  it("resolves every package export to a loadable V2 entrypoint", async () => {
+    const pkg = JSON.parse(
+      await readFile(new URL("../package.json", import.meta.url), "utf8"),
+    ) as { exports: Record<string, { default: string; types: string }> };
+
+    for (const key of [".", "./server", "./tui"]) {
+      const target = pkg.exports[key]!;
+      expect(await exists(new URL(`../${target.types}`, import.meta.url))).toBe(true);
+      const mod = await import(new URL(`../${target.default}`, import.meta.url).href);
+      expect(mod.default.id).toBe("status-provider");
+      expect(typeof mod.default.setup).toBe("function");
+    }
+  });
+
   it("can load the packaged TUI module", async () => {
     // TUI module uses @opentui/solid which requires node:ffi (Bun-only).
     // Skip when running under Node.js without FFI support.

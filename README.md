@@ -50,9 +50,9 @@ surfaces:
   see your remaining quota without asking for it.
 - **TUI sidebar panel** — a persistent, always-visible panel inside the
   OpenCode terminal UI showing every enabled provider's status at a glance.
-- **CLI / slash commands** — `status-provider show` on the command line, or
-  `/status-provider` and friends inside an OpenCode chat session, for an
-  on-demand glance or full diagnostics.
+- **CLI / slash commands** — `status-provider show` on the command line
+  (OpenCode connection state), or `/status-provider` and friends inside an
+  OpenCode chat session, for an on-demand glance or full diagnostics.
 
 Everything is computed **locally and deterministically** from data already
 available to OpenCode (auth tokens, local CLI reports, or provider status
@@ -61,7 +61,18 @@ is never sent anywhere it doesn't already go.
 
 ## Installation
 
-Pick whichever install path matches how you use OpenCode.
+This branch targets **OpenCode V2** (tested with 2.6.7). OpenCode V2 lists
+plugins under the `plugins` key of its global config, and one entry loads both
+the server and TUI parts of `status-provider` (no `tui.json` entry is needed).
+Register the plugin with OpenCode's own command:
+
+```bash
+opencode plugin add status-provider
+```
+
+`status-provider init` runs that same command for you and then writes the
+plugin's own `status-provider/config.json`. It never edits `opencode.json` or
+`tui.json`. Pick whichever install path matches how you use OpenCode.
 
 ### npx (no install, always latest)
 
@@ -104,25 +115,16 @@ bun /plugin/status-provider/dist/bin/status-provider.js config
 
 ## Updating
 
-OpenCode caches npm plugins, so restarting with a bare `status-provider` spec
-does not reliably fetch a newer registry version. Use the updater to replace
-configured server and TUI plugin entries with an exact npm version:
+OpenCode V2 manages plugin versions itself. `status-provider update` delegates
+to `opencode plugin update status-provider` and shows its output and exit code:
 
 ```bash
 npx status-provider@latest update
+npx status-provider@latest update --dry-run   # print the command without running it
 ```
 
-By default, the command checks both the current project/worktree and the global
-OpenCode config. Restrict it to one scope when needed:
-
-```bash
-npx status-provider@latest update --project
-npx status-provider@latest update --global
-npx status-provider@latest update --dry-run
-```
-
-The updater preserves tuple options and JSONC comments, skips local `file://`
-development plugins, and asks you to restart OpenCode after changing config.
+Restart OpenCode afterwards to load the updated plugin. You can also run
+`opencode plugin update status-provider` (or `opencode plugin check`) directly.
 If you keep the CLI installed globally with Bun, update that executable
 separately with `bun add -g status-provider@latest`.
 
@@ -446,16 +448,16 @@ Notes on the transcript above:
 ```bash
 status-provider --help
 status-provider init
-status-provider update [--global|--project] [--dry-run]
-status-provider show [--provider <provider-id>]
+status-provider update [--dry-run]
+status-provider show [--provider <integration-id>]
 status-provider config [--dry-run]
 ```
 
 | Command | Flags | What it does |
 |---|---|---|
-| `init` | — | Runs the interactive `status-provider` installer. |
-| `update` | `--global` (`-g`), `--project` (`-p`), `--dry-run` (`-n`) | Pins configured OpenCode server/TUI plugin entries to the latest exact npm version. By default, checks project and global scopes. |
-| `show` | `--provider <provider-id>` | Prints a quick status glance; optionally scoped to a single provider. |
+| `init` | — | Runs the interactive installer: registers the plugin with `opencode plugin add status-provider` (global OpenCode V2 config) and writes `status-provider/config.json` for the chosen scope. Fails with a clear message if `opencode` is not on `PATH`. |
+| `update` | `--dry-run` (`-n`) | Runs `opencode plugin update status-provider`; `--dry-run` prints the command without running it. |
+| `show` | `--provider <integration-id>` | Prints which OpenCode integrations are connected and their connection labels/types, from `opencode auth list --format json` (no secrets, no usage bars); optionally scoped to one integration. |
 | `config` | `--dry-run` (`-n`) | Interactive config editor for enabled providers, ordering, and display variants. `--dry-run` previews the wizard and its resulting diff without saving. |
 | `--help` / `-h` / `help` | — | Prints CLI usage. |
 

@@ -95,6 +95,22 @@ describe("status-provider bin", () => {
     log.mockRestore();
   });
 
+  it("describes the OpenCode V2 delegation in --help", async () => {
+    const { main } = await import("../src/bin/status-provider.js");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const code = await main(["--help"]);
+
+    expect(code).toBe(0);
+    const help = String(log.mock.calls[0]?.[0]);
+    expect(help).toContain("npx status-provider update [--dry-run]");
+    expect(help).toContain("opencode plugin add status-provider");
+    expect(help).toContain("opencode plugin update status-provider");
+    expect(help).toContain("opencode auth list");
+    expect(help).not.toContain("--global|--project");
+    log.mockRestore();
+  });
+
   it("prints usage and exits non-zero for no args", async () => {
     const { main } = await import("../src/bin/status-provider.js");
     const log = vi.spyOn(console, "log").mockImplementation(() => {});

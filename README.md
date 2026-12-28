@@ -16,203 +16,380 @@ OpenCode plugin and CLI that shows how much quota/usage you have left across
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](#license)
 
+> [!IMPORTANT]
+> **This branch (`main`) targets OpenCode V2** (tested with **2.6.7**).
+>
+> - **OpenCode v1 users:** use the [`status-provider-v1`](https://github.com/MrDyslexia/status-provider/tree/status-provider-v1)
+>   branch or the `0.3.x` releases on npm.
+> - **V2 is not on npm yet.** The `status-provider` package on npm is still the
+>   V1 line. Until a V2 release is published, install V2 from a local clone
+>   ([Install from a local clone](#install-from-a-local-clone-works-today)).
+
 ## Table of contents
 
-- [What is this for?](#what-is-this-for)
+- [What it does](#what-it-does)
 - [Installation](#installation)
-- [Quick start](#quick-start)
-- [Visual examples](#visual-examples)
-- [Configuration](#configuration)
-- [CLI reference](#cli-reference)
-- [OpenCode slash commands](#opencode-slash-commands)
+- [Inside OpenCode](#inside-opencode)
+- [Authentication on V2](#authentication-on-v2)
 - [Supported providers](#supported-providers)
+- [Provider quick setup](#provider-quick-setup)
+- [CLI reference](#cli-reference)
+- [Configuration](#configuration)
+- [Display variants](#display-variants)
+- [Known V2 limitations](#known-v2-limitations)
 - [Development](#development)
 - [Contributing](#contributing)
 - [Status & lineage](#status--lineage)
-- [Publishing readiness](#publishing-readiness)
 - [License](#license)
 
-## What is this for?
+## What it does
 
-If you use OpenCode across several AI providers — Anthropic, Copilot, OpenAI,
-Google, Cursor, Qwen, MiniMax, Kimi, and a dozen others — you eventually hit
-the same annoying problem: **you don't know how much quota you have left
-until a request fails.** Rate limits and coding-plan windows reset on
-different schedules per provider, and checking each provider's own dashboard
-means leaving your terminal, switching tabs, and losing flow.
+If you use OpenCode with several AI providers, you usually find out you are
+out of quota when a request fails. Each provider resets its limits on its own
+schedule, and checking each dashboard breaks your flow.
 
-`status-provider` solves this by pulling usage/quota data for every provider
-you have configured and rendering it directly inside OpenCode, in three
-surfaces:
+`status-provider` reads usage/quota data for the providers you have
+configured and shows it inside OpenCode:
 
-- **Popup toasts** — a status window that pops up automatically (on idle,
-  after a question, after compaction, or after both providers fail), so you
-  see your remaining quota without asking for it.
-- **TUI sidebar panel** — a persistent, always-visible panel inside the
-  OpenCode terminal UI showing every enabled provider's status at a glance.
-- **CLI / slash commands** — `status-provider show` on the command line
-  (OpenCode connection state), or `/status-provider` and friends inside an
-  OpenCode chat session, for an on-demand glance or full diagnostics.
+| Surface | What you get |
+|---|---|
+| **Sidebar status panel** | Always-visible quota rows for the current session. |
+| **Toasts** | A status popup after the session goes idle, after compaction, or after a `question` tool call. |
+| **Private report panel** | `/status-provider`, `/tokens_*` and other reports, shown in a TUI panel. Reports are **never sent to the model**. |
+| **CLI** | `status-provider init`, `show`, `config`, `update` from your terminal. |
 
-Everything is computed **locally and deterministically** from data already
-available to OpenCode (auth tokens, local CLI reports, or provider status
-APIs) — no LLM call is ever used to compute status output, and status data
-is never sent anywhere it doesn't already go.
+Status is computed **locally and deterministically** from data OpenCode and
+your providers already expose. No LLM call is used to compute it.
 
 ## Installation
 
-This branch targets **OpenCode V2** (tested with 2.6.7). OpenCode V2 lists
-plugins under the `plugins` key of its global config, and one entry loads both
-the server and TUI parts of `status-provider` (no `tui.json` entry is needed).
-Register the plugin with OpenCode's own command:
+### Requirements
+
+- OpenCode **V2** (`opencode --version` → `2.6.7` is the tested version).
+- For a local clone: [Bun](https://bun.sh) `1.3.4` (the repo's `packageManager`).
+- The CLI runs on Node.js `>=18`.
+
+### Install from a local clone (works today)
+
+1. Clone and build:
+
+   ```bash
+   git clone https://github.com/MrDyslexia/status-provider.git
+   cd status-provider
+   bun install
+   bun run build
+   ```
+
+2. Add the **absolute path** of the clone to `plugins` in your global
+   `opencode.json` or `opencode.jsonc`:
+
+   ```jsonc
+   {
+     "plugins": ["/absolute/path/to/status-provider"]
+   }
+   ```
+
+   One entry loads both parts: OpenCode reads the package `exports`
+   (`./server` → `dist/server-v2.js`, `./tui` → `dist/tui-v2.js`).
+   You do **not** need a `tui.json` or `cli.json` entry.
+
+3. Restart OpenCode's background service so it picks up the new config:
+
+   ```bash
+   opencode service restart
+   ```
+
+4. Open a session. The sidebar shows a **Status** heading with your provider
+   rows.
+
+Run `bun run build` again after every `git pull`; OpenCode loads the built
+`dist/` files.
+
+### Install from npm (after the V2 release)
+
+Once a V2 version is published, register it with OpenCode's own command:
 
 ```bash
 opencode plugin add status-provider
 ```
 
-`status-provider init` runs that same command for you and then writes the
-plugin's own `status-provider/config.json`. It never edits `opencode.json` or
-`tui.json`. Pick whichever install path matches how you use OpenCode.
+`status-provider init` runs that command for you (see [CLI reference](#cli-reference)).
+Today this command installs the npm package, which is still the V1 line.
 
-### npx (no install, always latest)
+### Try it in isolation
 
-Use this if you just want to try it or run it occasionally without adding a
-global dependency:
-
-```bash
-npx status-provider init
-```
-
-### `bun add -g` (global Bun install)
-
-Use this if you already use Bun and want `status-provider` available as a
-persistent global command:
+To test without touching your real OpenCode setup, point OpenCode at a
+separate config directory and run a private server instead of the
+background service:
 
 ```bash
-bun add -g status-provider
-status-provider init
+# bash / zsh
+export OPENCODE_CONFIG_DIR=/tmp/sp-v2-config   # contains opencode.json with the "plugins" entry above
+opencode --standalone
 ```
 
-### Local dev build (working on `status-provider` itself)
-
-Use this if you're developing the plugin/CLI itself, or need an unreleased
-change:
-
-```bash
-bun install
-bun run build
+```powershell
+# PowerShell
+$env:OPENCODE_CONFIG_DIR = "$env:TEMP\sp-v2-config"
+opencode --standalone
 ```
 
-### Inside the validation container (`plugin-status-provider`)
+`status-provider/config.json` is then read from that directory too
+(see [Configuration](#configuration)). Add `--print-logs` to see server logs.
 
-Use this when working from the pinned `plugin-status-provider` validation
-sandbox (see [CONTRIBUTING.md](CONTRIBUTING.md) for how the sandbox is set
-up) instead of your host OpenCode install:
+### Updating
 
-```bash
-bun /plugin/status-provider/dist/bin/status-provider.js config
-```
+| Install | How to update |
+|---|---|
+| Local clone | `git pull`, `bun run build`, `opencode service restart`. |
+| npm (after V2 release) | `status-provider update` (runs `opencode plugin update status-provider`), or run that command directly. Restart OpenCode afterwards. |
 
-## Updating
+`opencode plugin check` lists package plugins with available updates.
 
-OpenCode V2 manages plugin versions itself. `status-provider update` delegates
-to `opencode plugin update status-provider` and shows its output and exit code:
+## Inside OpenCode
 
-```bash
-npx status-provider@latest update
-npx status-provider@latest update --dry-run   # print the command without running it
-```
+### Sidebar and prompt line
 
-Restart OpenCode afterwards to load the updated plugin. You can also run
-`opencode plugin update status-provider` (or `opencode plugin check`) directly.
-If you keep the CLI installed globally with Bun, update that executable
-separately with `bun add -g status-provider@latest`.
-
-## Quick start
-
-```bash
-status-provider init
-status-provider update
-status-provider show
-status-provider config
-```
-
-Then, inside an OpenCode chat session:
-
-- `/status-provider` — show status toast output in chat
-- `/status-provider-toast` — force-show the actual popup toast right now
-- `/status-provider-info` — diagnostics for toast + TUI + pricing + local storage
-
-## Visual examples
-
-### TUI sidebar panel — `default` text variant
+- **Sidebar:** a `Status` heading (with a session timer when
+  `showSessionTimer` is on) and one row per provider. The server computes the
+  rows and sends them to the TUI over the plugin's private RPC. If loading
+  fails, the panel shows `Error: <message>` instead of hiding the problem.
+- **Prompt line:** a compact one-line status, only when
+  `tuiCompactStatus.enabled` is `true` (off by default).
+- **Refresh:** when the session goes idle, after compaction, when you switch
+  model, when a provider or integration changes (for example after logging
+  in), and every 60 seconds.
 
 ![Sidebar default variant, classic layout](docs/images/sidebar-variant-a-classic.png)
 
-*Classic sidebar layout: `textVariant: "default"`, `providerNameVariant: "full"`,
-`percentVariant: "both"`. This is the only variant with a committed
-screenshot right now — the other combinations below are described in text so
-you know what to expect before you generate your own preview with
-`status-provider config`.*
+*Sidebar with `textVariant: "default"`, `providerNameVariant: "full"`,
+`percentVariant: "both"`. Captured with the V1 plugin; V2 renders the rows
+with the same formatter.*
 
-### Other sidebar visual variants
+### Slash commands (private report panel)
 
-Every visual field below is defined in `StatusProviderConfig`
-(`src/lib/types.ts`) and validated deterministically in
-[`validation/qa-matrix.md`](validation/qa-matrix.md), which is the source of
-truth for these values and defaults.
+Each command below opens the **Status Provider report panel** in the current
+session. You can also find them in the command palette under
+**Status Provider**. The output stays in the TUI; it is never added to the
+chat or sent to the model.
 
-| Field | Values | Default | What changes |
-|---|---|---|---|
-| `formatStyle` | `singleWindow`, `allWindows` | `singleWindow` | `singleWindow` collapses each provider to one row; `allWindows` shows every quota window (e.g. 5-hour + weekly) per provider. |
-| `percentDisplayMode` | `remaining`, `used` | `remaining` | Whether the percentage shown means "% left" or "% consumed". |
-| `textVariant` | `default`, `minimal`, `box`, `emoji` | `default` | Row layout style — see mockups below. |
-| `providerNameVariant` | `full`, `short`, `icon` | `full` | `full` prints the provider's display name (e.g. "Synthetic"); `short` prints an abbreviation (e.g. "Synth"); `icon` prefixes a symbol before the short name (e.g. "◇ Synth"). **Known quirk:** Anthropic's internal group name is `Claude` (not `Anthropic`), which isn't recognized by the name lookup — so this setting currently has no visible effect on the Anthropic row; it always renders as `[Claude]` regardless of variant (confirmed against real output). |
-| `percentVariant` | `number`, `bar`, `both` | `both` | `number` shows just `72%`; `bar` shows just a progress bar; `both` shows bar + percentage. Note: in the sidebar, `bar` and `both` currently render identically. |
-| `colorVariant` | `auto`, `none` | `none` | `auto` colors rows by remaining status. Has **no visible effect in the sidebar** (ANSI is stripped there) — it only changes toast and CLI output. |
-| `alignmentVariant` | `left`, `right` | `left` | Row alignment. Only affects `minimal` text variant; other text variants ignore it. |
+| Command | Report |
+|---|---|
+| `/status-provider` (or `/status`) | Current quota/usage for every enabled provider. |
+| `/status-provider-info` | Diagnostics for toast, TUI, pricing and local storage. Optional JSON, e.g. `{"refreshGoogleTokens": true}`. |
+| `/status_config` | Show the current config, or set `enabledProviders` / `providerOrder` with JSON, e.g. `/status_config {"enabledProviders":["copilot","openai"]}`. |
+| `/pricing_refresh` | Refresh the local pricing snapshot from models.dev (no arguments). |
+| `/tokens_today` | Token + cost summary for today (local calendar day). |
+| `/tokens_daily` | Last 24 hours (rolling). |
+| `/tokens_weekly` | Last 7 days (rolling). |
+| `/tokens_monthly` | Last 30 days (rolling). |
+| `/tokens_all` | All locally saved OpenCode history. |
+| `/tokens_session` | Current session only. |
+| `/tokens_session_all` | Current session plus its child/subagent sessions. |
+| `/tokens_between` | Between two `YYYY-MM-DD` dates (local timezone, inclusive). |
 
-Illustrative mockups of `textVariant` (not real screenshots — generate your
-own with the `status-provider config` live preview to see exact output):
+One command shows a toast instead of a report:
 
-```text
-default   Copilot  [██████████    ]  72%
-minimal   Copilot 72%
-box       ┌ Copilot ────────── 72% ┐
-emoji     🟢 Copilot  [██████████    ]  72%
+| Command | What it does |
+|---|---|
+| `/status-provider-toast` | Fetch fresh status now and show it as a toast, bypassing the cache and `minIntervalMs`. |
+
+### Automatic toasts
+
+Toasts appear in the session they belong to, after:
+
+| Trigger | Config switch |
+|---|---|
+| Session goes idle | `showOnIdle` |
+| Session compaction ends | `showOnCompact` |
+| A `question` tool call completes | `showOnQuestion` |
+
+All of them respect `enabled`, `enableToast`, `minIntervalMs` and
+`toastDurationMs`.
+
+## Authentication on V2
+
+OpenCode V2 stores credentials in its own database (integrations and
+connections), not in the V1 auth file. Provider support for that new store
+is being migrated one provider at a time.
+
+| Provider | Where V2 status reads credentials | State |
+|---|---|---|
+| Anthropic (`anthropic`) | The active Anthropic connection created with **Claude Pro/Max (browser)**. Otherwise falls back to the V1 sources (local Claude CLI, OpenCode v1 auth file). | Verified on a real 2.6.7 host. |
+| Gemini CLI (`google-gemini-cli`) | The active `google` connection with method `gemini-cli` (from `opencode-gemini-auth` 2.x). With no active `google` connection, falls back to the OpenCode v1 auth file. | Unit-tested; not yet checked on a real host. |
+| Antigravity (`google-antigravity`) | `antigravity-accounts.json` from `opencode-antigravity-auth` 2.x (not V2 connections). | Unit-tested; not yet checked on a real host. |
+| All other providers | V1 sources only: OpenCode v1 auth file, environment variables, global config, local files. | **Not migrated.** Providers that rely only on OpenCode-managed credentials show no row on a pure V2 setup. |
+
+### Anthropic: Claude Pro/Max (browser)
+
+The plugin adds a login method named **Claude Pro/Max (browser)** to
+OpenCode's Anthropic integration.
+
+1. Connect Anthropic in OpenCode and pick **Claude Pro/Max (browser)**.
+2. Open the link, sign in, and paste the complete authorization code (code
+   and state) back into OpenCode. A missing or mismatched state is rejected.
+3. The sidebar shows the Anthropic rows.
+
+What to expect:
+
+- **Token refresh is owned by OpenCode.** The plugin gives OpenCode the
+  refresh function; it never stores tokens itself.
+- **Expired tokens are never sent.** A token within 60 seconds of expiry is
+  treated as expired and the connection is marked as needing authentication.
+  **Sign in again** if that happens.
+- Requests made with this connection get the Claude OAuth request handling
+  (tool-name prefixing, and removing that prefix from responses).
+- Other Anthropic credentials (API keys, other login methods) are left
+  untouched.
+
+### Gemini and Antigravity
+
+- **Gemini CLI:** install `opencode-gemini-auth` (2.0.1 tracked) and log in
+  with its `gemini-cli` method. A project ID stored with the login is used
+  first; otherwise the project comes from `OPENCODE_GEMINI_PROJECT_ID`, then
+  `providers.google.settings.projectId`, then
+  `GOOGLE_CLOUD_PROJECT`/`GOOGLE_CLOUD_PROJECT_ID`. Google only serves
+  quota to Gemini Code Assist Standard/Enterprise accounts; consumer accounts
+  show `Unsupported account tier`.
+- **Antigravity:** install `opencode-antigravity-auth` (2.1.2 tracked). The
+  plugin reads `antigravity-accounts.json` (honors `OPENCODE_CONFIG_DIR`) and
+  skips accounts with `enabled: false`.
+- Both companion plugins are also found in OpenCode V2's npm cache.
+
+## Supported providers
+
+18 providers are wired up. "V2 status" says how each one reads credentials on
+this branch (see [Authentication on V2](#authentication-on-v2)).
+
+| Provider id | Display name | Auth type | V2 status | Notes |
+|---|---|---|---|---|
+| `anthropic` | Anthropic | Local CLI auth / browser OAuth | V2 connection | Reads the **Claude Pro/Max (browser)** connection; otherwise the local Claude CLI (`anthropicBinaryPath`, default `claude`). Needs quick setup. |
+| `copilot` | Copilot | GitHub OAuth or PAT | V1 sources | OAuth for the personal flow; a fine-grained PAT is needed for org/enterprise billing reports. |
+| `openai` | OpenAI | OpenCode OAuth token | V1 sources | Reads OpenCode's ChatGPT/Codex OAuth session from the v1 auth file; V2 connections are not read yet. |
+| `cursor` | Cursor | OAuth via companion plugin | V1 sources | Needs a companion Cursor auth plugin plus local usage accounting; needs quick setup. |
+| `qwen-code` | Qwen | OAuth via companion plugin | V1 sources | Needs a companion Qwen auth plugin; usage is locally estimated, not a remote quota API; needs quick setup. |
+| `alibaba-coding-plan` | Alibaba Coding Plan | OpenCode-managed API key | V1 sources | OpenCode v1 auth, env var, or global config; usage is locally estimated. |
+| `synthetic` | Synthetic | OpenCode-managed API key | V1 sources | OpenCode v1 auth, env var, or global config. |
+| `chutes` | Chutes | OpenCode-managed API key | V1 sources | OpenCode v1 auth, env var, or global config. |
+| `crof` | Crof | External API key | V1 sources | Requires `CROF_API_KEY` / `CROFAI_API_KEY` env var or trusted global config; not available through OpenCode `/connect`. |
+| `google-antigravity` | Google | OAuth via companion plugin | Accounts file | Needs `opencode-antigravity-auth` (2.1.2 tracked; found in the OpenCode V2 npm cache too). Reads `antigravity-accounts.json` (honors `OPENCODE_CONFIG_DIR`, skips disabled accounts); needs quick setup. |
+| `google-gemini-cli` | Gemini CLI | OAuth via companion plugin | V2 connection | Needs `opencode-gemini-auth` (2.0.1 tracked). On V2 reads the active `google` connection with method `gemini-cli` (else OpenCode auth.json); project from `OPENCODE_GEMINI_PROJECT_ID` or `providers.google.settings.projectId`. Google serves quota only to Gemini Code Assist Standard/Enterprise; consumer accounts show "Unsupported account tier". Needs quick setup. |
+| `zai` | Z.ai | OpenCode-managed API key | V1 sources | OpenCode v1 auth, env var, or global config. |
+| `zhipu` | Zhipu | OpenCode-managed API key | V1 sources | OpenCode v1 auth, env var, or global config. |
+| `nanogpt` | NanoGPT | OpenCode-managed API key | V1 sources | OpenCode v1 auth, env var, or global config. |
+| `minimax-coding-plan` | MiniMax Coding Plan | OpenCode-managed API key | V1 sources | OpenCode v1 auth, env var, or global config. |
+| `minimax-china-coding-plan` | MiniMax Coding Plan (CN) | OpenCode-managed API key | V1 sources | China-region MiniMax plan; detected the same way as `minimax-coding-plan`. |
+| `kimi-for-coding` | Kimi Code | OpenCode-managed API key | V1 sources | OpenCode v1 auth, env var, or global config. |
+| `opencode-go` | OpenCode Go | Session state only | V1 sources | Scrapes the OpenCode Go dashboard; requires `workspaceId` and `authCookie`; needs quick setup. |
+
+"V1 sources" providers still work on V2 when their key comes from an
+environment variable, global config or local files. Support for V2
+connections is planned per provider.
+
+## Provider quick setup
+
+`status-provider init` links here for providers that need an extra step.
+
+### Anthropic quick setup
+
+Connect Anthropic with **Claude Pro/Max (browser)** ([details](#anthropic-claude-promax-browser)).
+Without that connection the plugin falls back to the local Claude CLI; set
+`anthropicBinaryPath` if `claude` is not on your `PATH`.
+
+### Cursor quick setup
+
+Install a companion Cursor auth plugin. Usage is computed from local usage
+accounting (`cursorPlan`, `cursorIncludedApiUsd`, `cursorBillingCycleStartDay`
+in `config.json`).
+
+### Qwen Code quick setup
+
+Install a companion Qwen auth plugin. Usage is estimated locally.
+
+### Google Antigravity quick setup
+
+Install `opencode-antigravity-auth` and log in with it
+([details](#gemini-and-antigravity)). `googleModels` chooses which model
+groups to show (default `["CLAUDE"]`).
+
+### Google Gemini CLI quick setup
+
+Install `opencode-gemini-auth`, log in with its `gemini-cli` method, and set
+a project ([details](#gemini-and-antigravity)).
+
+### OpenCode Go quick setup
+
+Provide `workspaceId` and `authCookie`, either as `OPENCODE_GO_WORKSPACE_ID`
+and `OPENCODE_GO_AUTH_COOKIE`, or in `<config-root>/status-provider/opencode-go.json`.
+`opencodeGoWindows` picks the windows to show (default rolling, weekly, monthly).
+
+## CLI reference
+
+The CLI talks to OpenCode V2 through the `opencode` command, so `opencode`
+must be on your `PATH`. Otherwise commands fail with
+"OpenCode CLI (`opencode`) was not found on PATH. Install OpenCode V2 and try again."
+
+```bash
+status-provider --help
+status-provider init
+status-provider show [--provider <integration-id>]
+status-provider config [--dry-run]
+status-provider update [--dry-run]
 ```
 
-`providerNameVariant` (shown on the grouped multi-window header used by
-`formatStyle: allWindows`, e.g. for the Synthetic provider):
+From a local clone, run `node dist/bin/status-provider.js <command>`.
 
-```text
-full   [Synthetic]
-short  [Synth]
-icon   [◇ Synth]
-```
+| Command | Flags | What it does on V2 |
+|---|---|---|
+| `init` | — | Asks scope (project or global), status UI, provider mode and display choices, shows a summary, and after you confirm runs `opencode plugin add status-provider` (global OpenCode config). Only if that succeeds does it write `status-provider/config.json`. It never edits `opencode.json`. |
+| `show` | `--provider <integration-id>` | Lists connected OpenCode integrations and their connection labels/types, from `opencode auth list --format json`. No secrets and no usage bars. |
+| `config` | `--dry-run` (`-n`) | Interactive editor for `status-provider/config.json` with a live preview. `--dry-run` never saves. |
+| `update` | `--dry-run` (`-n`) | Runs `opencode plugin update status-provider`; `--dry-run` prints the command instead. Restart OpenCode afterwards. |
+| `--help` / `-h` / `help` | — | Prints usage. |
 
-The most reliable way to see any specific combination rendered for real is
-to run `status-provider config` — it shows a live boxed preview of your
-exact settings before you save anything (see the wizard transcript below).
+> `init` registers the **npm** package. Until V2 is published, use the
+> [local clone install](#install-from-a-local-clone-works-today) and only use
+> `status-provider config` to write the config file.
 
 ## Configuration
 
-Primary config path:
+Config file:
 
 ```text
 <config-root>/status-provider/config.json
 ```
 
 `config-root` follows OpenCode config resolution. If `OPENCODE_CONFIG_DIR` is
-set, that directory is used as the root.
+set, that directory is the root. Global config provides defaults; a project
+config overrides ordinary settings.
 
-There are two supported ways to change configuration: edit the JSON file
-directly, or run the interactive wizard.
+Change it in one of three ways:
 
-### Path A — Editing `config.json` directly
+| Way | Use it when |
+|---|---|
+| Edit `config.json` | You know the field you want. |
+| `status-provider config` | You want a guided wizard with a live preview. |
+| `/status_config {...}` | You are inside OpenCode and only change `enabledProviders` or `providerOrder`. |
 
-A full, realistic example (mixing several non-default choices so you can see
-the shape of every top-level field):
+### Editing `config.json`
+
+Your file is merged on top of the defaults, so it can contain a single field:
+
+```json
+{
+  "formatStyle": "allWindows"
+}
+```
+
+Query only a chosen set of providers (use `providerOrder` to control order):
+
+```json
+{
+  "enabledProviders": ["copilot", "openai", "anthropic"]
+}
+```
+
+A fuller example:
 
 ```json
 {
@@ -236,68 +413,46 @@ the shape of every top-level field):
 ```
 
 > `percentDisplayMode` defaults to `"remaining"` (percent *left*). The
-> `"used"` value above is just this example choosing to display percent
-> *consumed* instead — it is not the built-in default.
+> example uses `"used"` (percent *consumed*).
 
-You don't need to specify every field — `status-provider` merges your file
-on top of `DEFAULT_CONFIG`, so a config file can be as small as a single
-overridden field. Two focused examples:
-
-Change only the row layout style:
-
-```json
-{
-  "formatStyle": "allWindows"
-}
-```
-
-Disable auto-detection and query only a specific, manually chosen set of
-providers (order here does not control display order — use `providerOrder`
-for that):
-
-```json
-{
-  "enabledProviders": ["copilot", "openai", "anthropic"]
-}
-```
-
-Key top-level fields (see `src/lib/types.ts` for the full, authoritative
-list — this covers the fields most people touch):
+Key fields (`src/lib/types.ts` has the full list):
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `enabled` | `boolean` | `true` | Master on/off switch for the plugin. |
-| `enableToast` | `boolean` | `true` | If `false`, never show popup toasts (commands/tools still work). |
-| `formatStyle` | `"singleWindow" \| "allWindows"` | `"singleWindow"` | Shared row style for toasts and the TUI sidebar. Legacy aliases `"classic"` and `"grouped"` are still accepted. |
-| `percentDisplayMode` | `"remaining" \| "used"` | `"remaining"` | Shared percent meaning for toasts and the sidebar. |
-| `enabledProviders` | `string[] \| "auto"` | `"auto"` | Provider ids to query. `"auto"` enables every provider whose `isAvailable()` returns true at runtime. |
-| `providerOrder` | `string[]` | `[]` | Explicit display order. Providers not listed are appended in default registry order; also implicitly disables providers omitted from the list when `enabledProviders` is `"auto"`. |
-| `textVariant` / `toastTextVariant` | `"default" \| "minimal" \| "box" \| "emoji"` | `"default"` | Sidebar/CLI vs. toast row style, configured independently. |
+| `enabled` | `boolean` | `true` | Master on/off switch. |
+| `enableToast` | `boolean` | `true` | If `false`, never show toasts (commands still work). |
+| `showOnIdle` / `showOnCompact` / `showOnQuestion` | `boolean` | `true` | Which events trigger an automatic toast. |
+| `formatStyle` | `"singleWindow" \| "allWindows"` | `"singleWindow"` | Row style for toasts and the sidebar. Legacy aliases `"classic"` and `"grouped"` are still accepted. |
+| `percentDisplayMode` | `"remaining" \| "used"` | `"remaining"` | Percent meaning for toasts and the sidebar. |
+| `enabledProviders` | `string[] \| "auto"` | `"auto"` | Provider ids to query. `"auto"` enables every provider detected at runtime. |
+| `providerOrder` | `string[]` | `[]` | Display order. Unlisted providers are appended in default order; with `enabledProviders: "auto"`, a non-empty list also disables providers it omits. |
+| `textVariant` / `toastTextVariant` | `"default" \| "minimal" \| "box" \| "emoji"` | `"default"` | Sidebar/CLI vs. toast row style. |
 | `providerNameVariant` / `toastProviderNameVariant` | `"full" \| "short" \| "icon"` | `"full"` | Provider name rendering. |
 | `percentVariant` / `toastPercentVariant` | `"number" \| "bar" \| "both"` | `"both"` | Percent rendering. |
 | `colorVariant` / `toastColorVariant` | `"auto" \| "none"` | `"none"` | Color by remaining status, or no color. |
 | `alignmentVariant` / `toastAlignmentVariant` | `"left" \| "right"` | `"left"` | Row alignment (only visible with `minimal`). |
-| `debug` | `boolean` | `false` | Appends a debug footer to the toast; shows a debug-only toast explaining why nothing rendered if applicable. |
-| `minIntervalMs` | `number` | `300000` (5 min) | Minimum interval between toast pops. |
+| `debug` | `boolean` | `false` | Adds a debug footer to the toast, or a debug toast explaining why nothing rendered. |
+| `minIntervalMs` | `number` | `300000` (5 min) | Minimum interval between automatic toasts. |
 | `toastDurationMs` | `number` | `9000` | How long a toast stays visible. |
-| `onlyCurrentModel` | `boolean` | `false` | If `true`, only show status for the current model. |
-| `showSessionTokens` | `boolean` | `true` | Show the session input/output token section when data is available. |
-| `showSessionTimer` | `boolean` | `true` | Show a session stopwatch (`HH:MM:SS`, elapsed since the session was created) on the right of the sidebar "Status" heading and in the session-prompt compact line. |
-| `tuiSidebarPanel.enabled` | `boolean` | `true` | Sidebar panel visibility when the TUI plugin is installed. |
-| `tuiCompactStatus.enabled` | `boolean` | `false` | Opt-in compact status text for TUI prompt/home surfaces. The session-prompt line always narrows to the current model's provider (with reset time) regardless of `onlyCurrentModel`; the home line still shows every provider. |
-| `anthropicBinaryPath` | `string` | `"claude"` | Path/command name for the local Claude CLI used by Anthropic probing. |
+| `onlyCurrentModel` | `boolean` | `false` | Only show status for the current model. |
+| `showSessionTokens` | `boolean` | `true` | Show session input/output tokens when available. |
+| `showSessionTimer` | `boolean` | `true` | Show a session stopwatch (`HH:MM:SS`) next to the sidebar `Status` heading and in the prompt line. |
+| `tuiSidebarPanel.enabled` | `boolean` | `true` | Show the sidebar panel. |
+| `tuiCompactStatus.enabled` | `boolean` | `false` | Opt-in compact status on the prompt line and home screen. The prompt line narrows to the current model's provider. |
+| `anthropicBinaryPath` | `string` | `"claude"` | Local Claude CLI used by the Anthropic fallback. |
 | `pricingSnapshot.source` | `"auto" \| "bundled" \| "runtime"` | `"auto"` | Where pricing data comes from. |
 | `requestTimeoutMs` | `number` | `5000` | Timeout for remote provider API calls. |
 
-Clean-start policy: `status-provider` does **not** migrate legacy config
-automatically.
+`status-provider` does **not** migrate legacy config automatically.
 
-### Path B — Interactive wizard (`status-provider config`)
+### Interactive wizard (`status-provider config`)
 
-Running `status-provider config` walks you through every visual and
-behavioral setting, then shows a live boxed preview of your exact choices
-before writing anything to disk. `--dry-run` runs the whole wizard but never
-saves. Below is a realistic transcript of a full walk-through:
+The wizard walks through every visual and behavioral setting, shows a boxed
+preview of the sidebar and toast, and writes nothing until you confirm.
+`--dry-run` never saves.
+
+<details>
+<summary>Full wizard transcript</summary>
 
 ```text
 $ status-provider config
@@ -443,106 +598,103 @@ Notes on the transcript above:
   with `status-provider config --dry-run`, that confirmation step is skipped
   entirely and no file is touched.
 
-## CLI reference
+</details>
 
-```bash
-status-provider --help
-status-provider init
-status-provider update [--dry-run]
-status-provider show [--provider <integration-id>]
-status-provider config [--dry-run]
+## Display variants
+
+Every field below is defined in `StatusProviderConfig` (`src/lib/types.ts`)
+and checked in [`validation/qa-matrix.md`](validation/qa-matrix.md).
+
+| Field | Values | Default | What changes |
+|---|---|---|---|
+| `formatStyle` | `singleWindow`, `allWindows` | `singleWindow` | One row per provider, or every quota window (e.g. 5-hour + weekly). |
+| `percentDisplayMode` | `remaining`, `used` | `remaining` | "% left" or "% consumed". |
+| `textVariant` | `default`, `minimal`, `box`, `emoji` | `default` | Row layout style (mockups below). |
+| `providerNameVariant` | `full`, `short`, `icon` | `full` | `Synthetic`, `Synth`, or `◇ Synth`. **Known quirk:** the Anthropic row always renders as `[Claude]`, whatever the variant. |
+| `percentVariant` | `number`, `bar`, `both` | `both` | `72%`, a bar, or both. In the sidebar, `bar` and `both` currently look the same. |
+| `colorVariant` | `auto`, `none` | `none` | Colors rows by remaining status. No visible effect in the sidebar (ANSI is stripped); affects toasts and CLI output. |
+| `alignmentVariant` | `left`, `right` | `left` | Only affects the `minimal` text variant. |
+
+Illustrative `textVariant` mockups (run `status-provider config` for the real
+output):
+
+```text
+default   Copilot  [██████████    ]  72%
+minimal   Copilot 72%
+box       ┌ Copilot ────────── 72% ┐
+emoji     🟢 Copilot  [██████████    ]  72%
 ```
 
-| Command | Flags | What it does |
-|---|---|---|
-| `init` | — | Runs the interactive installer: registers the plugin with `opencode plugin add status-provider` (global OpenCode V2 config) and writes `status-provider/config.json` for the chosen scope. Fails with a clear message if `opencode` is not on `PATH`. |
-| `update` | `--dry-run` (`-n`) | Runs `opencode plugin update status-provider`; `--dry-run` prints the command without running it. |
-| `show` | `--provider <integration-id>` | Prints which OpenCode integrations are connected and their connection labels/types, from `opencode auth list --format json` (no secrets, no usage bars); optionally scoped to one integration. |
-| `config` | `--dry-run` (`-n`) | Interactive config editor for enabled providers, ordering, and display variants. `--dry-run` previews the wizard and its resulting diff without saving. |
-| `--help` / `-h` / `help` | — | Prints CLI usage. |
+`providerNameVariant` on the grouped header used by `formatStyle: allWindows`:
 
-## OpenCode slash commands
+```text
+full   [Synthetic]
+short  [Synth]
+icon   [◇ Synth]
+```
 
-| Command | What it does |
+## Known V2 limitations
+
+| Area | Current state |
 |---|---|
-| `/status-provider` | Show status toast output in chat. |
-| `/status-provider-toast` | Force-show the actual popup toast right now (bypasses cache/interval). |
-| `/status-provider-info` | Diagnostics for toast + TUI + pricing + local storage (includes an unknown-pricing report). |
-
-The plugin also registers a few additional commands not covered above:
-`/status_config` (same wizard as `status-provider config`, run from inside
-OpenCode), `/pricing_refresh` (refresh the local pricing snapshot from
-models.dev), and a set of `/tokens_*` session token report commands.
-
-## Supported providers
-
-18 providers are wired up today. "Auto-detected" providers need no manual
-setup as long as the underlying OpenCode auth/companion-plugin credentials
-already exist; "needs quick setup" providers require an extra step (see
-`quickSetupAnchor` entries in `src/lib/provider-metadata.ts` for the
-in-plugin pointer to that setup flow).
-
-| Provider id | Display name | Auth type | Notes |
-|---|---|---|---|
-| `anthropic` | Anthropic | Local CLI auth | Reads status via the local Claude CLI (`anthropicBinaryPath`, default `claude`); needs quick setup. |
-| `copilot` | Copilot | GitHub OAuth or PAT | OAuth for the personal flow; a fine-grained PAT is needed for org/enterprise billing reports. Usually auto-detected. |
-| `openai` | OpenAI | OpenCode OAuth token | Auto-detected from OpenCode's ChatGPT/Codex OAuth session. |
-| `cursor` | Cursor | OAuth via companion plugin | Needs a companion Cursor auth plugin plus local usage accounting; needs quick setup. |
-| `qwen-code` | Qwen | OAuth via companion plugin | Needs a companion Qwen auth plugin; usage is locally estimated, not a remote quota API; needs quick setup. |
-| `alibaba-coding-plan` | Alibaba Coding Plan | OpenCode-managed API key | Auto-detected from OpenCode auth, env var, or global config; usage is locally estimated. |
-| `synthetic` | Synthetic | OpenCode-managed API key | Auto-detected from OpenCode auth, env var, or global config. |
-| `chutes` | Chutes | OpenCode-managed API key | Usually auto-detected from OpenCode auth, env var, or global config. |
-| `crof` | Crof | External API key | Requires `CROF_API_KEY` / `CROFAI_API_KEY` env var or trusted global config; not available through OpenCode `/connect`. |
-| `google-antigravity` | Google | OAuth via companion plugin | Needs the Google Antigravity companion auth plugin; needs quick setup. |
-| `google-gemini-cli` | Gemini CLI | OAuth via companion plugin | Needs a Gemini CLI companion auth plugin; needs quick setup. |
-| `zai` | Z.ai | OpenCode-managed API key | Auto-detected from OpenCode auth, env var, or global config. |
-| `zhipu` | Zhipu | OpenCode-managed API key | Auto-detected from OpenCode auth, env var, or global config. |
-| `nanogpt` | NanoGPT | OpenCode-managed API key | Usually auto-detected from OpenCode auth, env var, or global config. |
-| `minimax-coding-plan` | MiniMax Coding Plan | OpenCode-managed API key | Auto-detected from OpenCode auth, env var, or global config. |
-| `minimax-china-coding-plan` | MiniMax Coding Plan (CN) | OpenCode-managed API key | China-region MiniMax plan; auto-detected the same way as `minimax-coding-plan`. |
-| `kimi-for-coding` | Kimi Code | OpenCode-managed API key | Auto-detected from OpenCode auth, env var, or global config. |
-| `opencode-go` | OpenCode Go | Session state only | Scrapes the OpenCode Go dashboard; requires `workspaceId` and `authCookie`; needs quick setup. |
+| npm release | Not published for V2; npm still serves the V1 line. |
+| Provider credentials | Only Anthropic (browser OAuth) and Gemini CLI read V2 connections. Others use V1 sources; see [Authentication on V2](#authentication-on-v2). |
+| Anthropic | Only the plugin's own **Claude Pro/Max (browser)** method is handled. Other V1 Anthropic credential paths (Claude Code auto login, CCS OAuth) do not get the OAuth request handling, and failed requests are not retried after a 401/403. |
+| Home screen compact line | Still computed in the TUI from V1 sources (session rows come from the server). Off by default. |
+| V1 tool | The `status_provider_info` model tool is V1-only; on V2 use `/status-provider-info`. |
+| Workspaces | Reports and status are scoped by directory; workspace identity is not checked yet. |
+| Real-host checks | Gemini, Antigravity and the token reports are unit-tested but not yet checked on a real 2.6.7 host. |
 
 ## Development
 
 ```bash
+bun install
 bun run typecheck
 bun run build
 bun run test
 ```
 
-Tests run through Vitest via `bun run test`; do not use Bun's built-in test
-runner for this suite. Use `bun run test:watch` for local iteration, and
-`bun run build:check` when you want the build plus a package dry-run check.
+| Script | Purpose |
+|---|---|
+| `bun run test` | Vitest suite. Do not use Bun's built-in test runner. |
+| `bun run test:watch` | Vitest in watch mode. |
+| `bun run build:check` | Build plus `bun pm pack --dry-run`. |
+| `bun run upstream:check` | Check tracked companion plugins for npm updates. |
+| `bun run pricing:refresh` | Refresh the bundled models.dev pricing snapshot. |
+
+Entry points: `src/server-v2.ts` (server), `src/tui-v2.tsx` (TUI),
+`src/rpc.ts` (private RPC contract), `src/bin/status-provider.ts` (CLI).
+
+CI (`.github/workflows/ci.yml`) runs on Linux (`ubuntu-latest`): typecheck,
+build, test and pack with Bun 1.3.4, then a smoke test of the packed package
+on Node 18.x, 20.x and 22.x that imports the `.`, `./server` and `./tui`
+entry points and runs `status-provider --help`.
 
 ## Contributing
 
-Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for the
-full workflow, including the issue-first policy, local quality gates
-(typecheck/test run as pre-commit hooks), CI checks, the provider-template
-process for adding new providers, and the validation sandbox used for TUI
-plugin-loading QA.
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the
+issue-first policy, local quality gates, CI checks, the provider-template
+process for new providers, and the validation sandbox.
+
+- V2 work goes to `main`.
+- V1 fixes go to the `status-provider-v1` branch.
 
 ## Status & lineage
 
-Initial independent release line: `0.1.x`.
+| Line | Branch | npm |
+|---|---|---|
+| V1 (OpenCode v1) | `status-provider-v1` (frozen) | `0.1.x` – `0.3.x` |
+| V2 (OpenCode V2) | `main` | Not published yet |
 
 `status-provider` is a clean-history successor derived from prior fork work,
-but it is maintained as an independent project with its own package
-identity, config path, commands, docs, and release policy. The previous fork
-remains useful as historical reference; upstream changes may be reviewed
-manually when useful, but they are not merged automatically. See
-[LINEAGE.md](LINEAGE.md) for details.
+maintained as an independent project with its own package identity, config
+path, commands, docs and release policy. Upstream changes may be reviewed
+manually, but are not merged automatically. See [LINEAGE.md](LINEAGE.md).
 
 Friendly credit where it is due: this plugin started from
 [`slkiser/opencode-quota`](https://github.com/slkiser/opencode-quota), created
 by `slkiser` and released under the MIT License. `status-provider` simply grew
 from that foundation into the shape I needed for my own OpenCode workflow.
-
-## Publishing readiness
-
-The package is prepared for npm/Bun publication as `status-provider`, with a
-single binary named `status-provider`.
 
 ## License
 

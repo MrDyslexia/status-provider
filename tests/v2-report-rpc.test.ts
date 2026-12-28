@@ -92,4 +92,46 @@ describe("private report RPC", () => {
     await expect(status(null)).rejects.toThrow("Invalid status request");
     expect(loadStatus).not.toHaveBeenCalled();
   });
+
+  it("serves the context estimate for a session in the same location", async () => {
+    let context!: (input: unknown) => Promise<unknown>;
+    const register = vi.fn(async (_contract, handlers) => {
+      context = handlers.context;
+      return { dispose: vi.fn(), events: { emit: vi.fn() } };
+    });
+    const estimate = { available: true, system: 10, skills: 2, tools: [{ name: "read", tokens: 5 }] };
+    const loadContext = vi.fn().mockReturnValue(estimate);
+    await registerReportRpc({
+      rpc: { register },
+      session: { get: vi.fn().mockResolvedValue({ location: { directory: "/project" } }) },
+      location: { directory: "/project" },
+    } as never, vi.fn(), vi.fn(), loadContext);
+    await expect(context({ sessionID: "s1" })).resolves.toEqual(estimate);
+    expect(loadContext).toHaveBeenCalledWith("s1");
+  });
+
+  it("rejects invalid context requests and sessions in another location", async () => {
+    let context!: (input: unknown) => Promise<unknown>;
+    const register = vi.fn(async (_contract, handlers) => {
+      context = handlers.context;
+      return { dispose: vi.fn(), events: { emit: vi.fn() } };
+    });
+    const loadContext = vi.fn();
+    await registerReportRpc({
+      rpc: { register },
+      session: { get: vi.fn().mockResolvedValue({ location: { directory: "/other" } }) },
+      location: { directory: "/project" },
+    } as never, vi.fn(), vi.fn(), loadContext);
+    await expect(context({ sessionID: "s1" })).rejects.toThrow("Session belongs to another location");
+    await expect(context({ sessionID: "" })).rejects.toThrow("Invalid context request");
+    await expect(context({ sessionID: "s1", extra: 1 })).rejects.toThrow("Invalid context request");
+    await expect(context([])).rejects.toThrow("Invalid context request");
+    expect(loadContext).not.toHaveBeenCalled();
+  });
+
+  it("declares the context method in the private RPC contract", async () => {
+    const { StatusProviderRpc } = await import("../src/rpc.js");
+    const contract = StatusProviderRpc as unknown as { methods: Record<string, { input: unknown; output: { required: string[] } }> };
+    expect(contract.methods.context?.output.required).toEqual(["available", "system", "skills", "tools"]);
+  });
 });

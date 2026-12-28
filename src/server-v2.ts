@@ -12,6 +12,7 @@ import { setGeminiCliStatusSource } from "./lib/google-gemini-cli.js";
 import { createV2GeminiCliStatusSource } from "./lib/v2-google-status-auth.js";
 import { setOpenAIStatusSource } from "./lib/openai.js";
 import { createV2OpenAIStatusSource } from "./lib/v2-openai-status-auth.js";
+import { createContextEstimateStore, registerContextEstimateHook } from "./lib/v2-context-hook.js";
 
 /** V2 report server; not exported as the package entrypoint until migration is complete. */
 export default Plugin.define({
@@ -25,6 +26,9 @@ export default Plugin.define({
     let restoreAuthReader: (() => void) | undefined;
     let restoreGeminiSource: (() => void) | undefined;
     let restoreOpenAISource: (() => void) | undefined;
+    let stopContextHook: (() => Promise<void>) | undefined;
+    // Server half of the "Contexto de sesión" panel: per-session request estimates served over RPC.
+    const contextEstimates = createContextEstimateStore();
     const runtime = await createStatusProviderRuntime(
       { client: client as unknown as Parameters<V1Plugin>[0]["client"] },
       {
@@ -48,9 +52,12 @@ export default Plugin.define({
       restoreGeminiSource = setGeminiCliStatusSource(createV2GeminiCliStatusSource(context));
       // OpenAI status reads the active openai Codex OAuth connection, else V1 auth.json.
       restoreOpenAISource = setOpenAIStatusSource(createV2OpenAIStatusSource(context));
-      registration = await registerReportRpc(context, runtime.runReport, runtime.loadStatusSurfaces);
+      registration = await registerReportRpc(
+        context, runtime.runReport, runtime.loadStatusSurfaces, (sessionID) => contextEstimates.get(sessionID),
+      );
       authRegistration = await registerAnthropicBrowserAuth(context);
       stopHttp = await registerAnthropicHttpHooks(context);
+      stopContextHook = await registerContextEstimateHook(context, contextEstimates);
       stopEvents = subscribeOpenCodeStatusEvents(
         context,
         (event) => runtime.hooks.event({ event }),
@@ -75,6 +82,7 @@ export default Plugin.define({
         stopEvents?.();
         runtime.dispose();
         await toolHook.dispose();
+        await stopContextHook?.();
         await stopHttp?.();
         await authRegistration?.dispose();
         await registration?.dispose();
@@ -85,6 +93,7 @@ export default Plugin.define({
     } catch (error) {
       stopEvents?.();
       runtime.dispose();
+      await stopContextHook?.();
       await stopHttp?.();
       await authRegistration?.dispose();
       await registration?.dispose();

@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   restoreGeminiSource: vi.fn(),
   setOpenAISource: vi.fn(),
   restoreOpenAISource: vi.fn(),
+  registerContextHook: vi.fn(),
+  contextStore: { get: vi.fn(), set: vi.fn() },
 }));
 
 vi.mock("../src/plugin.js", () => ({ createStatusProviderRuntime: mocks.createRuntime }));
@@ -20,6 +22,10 @@ vi.mock("../src/lib/v2-anthropic-auth.js", () => ({
   methodID: "status-provider-browser",
 }));
 vi.mock("../src/lib/v2-anthropic-http.js", () => ({ registerAnthropicHttpHooks: mocks.registerHttp }));
+vi.mock("../src/lib/v2-context-hook.js", () => ({
+  registerContextEstimateHook: mocks.registerContextHook,
+  createContextEstimateStore: () => mocks.contextStore,
+}));
 vi.mock("../src/lib/anthropic.js", () => ({ setAnthropicAuthStateReader: mocks.setReader }));
 mocks.setReader.mockImplementation(() => mocks.restoreReader);
 vi.mock("../src/lib/google-gemini-cli.js", () => ({ setGeminiCliStatusSource: mocks.setGeminiSource }));
@@ -47,6 +53,8 @@ describe("V2 server report setup", () => {
     mocks.registerAuth.mockResolvedValue({ dispose: disposeAuth });
     const stopHttp = vi.fn(async () => {});
     mocks.registerHttp.mockResolvedValue(stopHttp);
+    const stopContextHook = vi.fn(async () => {});
+    mocks.registerContextHook.mockResolvedValue(stopContextHook);
     const context = {
       location: { directory: "/project" },
       session: { get: vi.fn() },
@@ -74,7 +82,12 @@ describe("V2 server report setup", () => {
       expect.objectContaining({ client: expect.any(Object) }),
       expect.objectContaining({ directory: "/project", notify: expect.any(Function) }),
     );
-    expect(mocks.registerReport).toHaveBeenCalledWith(context, runReport, loadStatusSurfaces);
+    expect(mocks.registerReport).toHaveBeenCalledWith(context, runReport, loadStatusSurfaces, expect.any(Function));
+    const loadContext = mocks.registerReport.mock.calls.at(-1)![3] as (sessionID: string) => unknown;
+    mocks.contextStore.get.mockReturnValueOnce({ available: true, system: 1, skills: 0, tools: [] });
+    expect(loadContext("s1")).toEqual({ available: true, system: 1, skills: 0, tools: [] });
+    expect(mocks.contextStore.get).toHaveBeenCalledWith("s1");
+    expect(mocks.registerContextHook).toHaveBeenCalledWith(context, mocks.contextStore);
     expect(mocks.setReader).toHaveBeenCalledOnce();
     const reader = mocks.setReader.mock.calls[0]![0] as () => Promise<unknown>;
     await expect(reader()).resolves.toMatchObject({ state: "ok", accessToken: "a" });
@@ -118,6 +131,7 @@ describe("V2 server report setup", () => {
     expect(disposeRuntime).toHaveBeenCalledOnce();
     expect(disposeAuth).toHaveBeenCalledOnce();
     expect(stopHttp).toHaveBeenCalledOnce();
+    expect(stopContextHook).toHaveBeenCalledOnce();
     expect(dispose).toHaveBeenCalledOnce();
     expect(mocks.restoreReader).toHaveBeenCalledOnce();
     expect(mocks.restoreGeminiSource).toHaveBeenCalledOnce();
@@ -145,6 +159,24 @@ describe("V2 server report setup", () => {
     expect(mocks.restoreReader).toHaveBeenCalledOnce();
     expect(mocks.restoreGeminiSource).toHaveBeenCalledOnce();
     expect(mocks.restoreOpenAISource).toHaveBeenCalledOnce();
+  });
+
+  it("releases earlier registrations if the context hook registration fails", async () => {
+    const disposeRuntime = vi.fn();
+    const disposeReport = vi.fn();
+    const stopHttp = vi.fn(async () => {});
+    mocks.createRuntime.mockResolvedValueOnce({ runReport: vi.fn(), dispose: disposeRuntime, hooks: {} });
+    mocks.registerReport.mockResolvedValueOnce({ dispose: disposeReport, events: { emit: vi.fn() } });
+    mocks.registerAuth.mockResolvedValueOnce({ dispose: vi.fn() });
+    mocks.registerHttp.mockResolvedValueOnce(stopHttp);
+    mocks.registerContextHook.mockRejectedValueOnce(new Error("context hook failed"));
+    const { default: plugin } = await import("../src/server-v2.js");
+    await expect(plugin.setup({
+      location: { directory: "/project" }, session: { get: vi.fn() }, provider: { list: vi.fn() },
+    } as never)).rejects.toThrow("context hook failed");
+    expect(disposeRuntime).toHaveBeenCalledOnce();
+    expect(disposeReport).toHaveBeenCalledOnce();
+    expect(stopHttp).toHaveBeenCalledOnce();
   });
 
   it("disposes the runtime if RPC registration fails", async () => {

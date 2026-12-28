@@ -54,6 +54,7 @@ configured and shows it inside OpenCode:
 | Surface | What you get |
 |---|---|
 | **Sidebar status panel** | Always-visible quota rows for the current session. |
+| **Session context panel** | For local models only: how much of the context window the session uses, split by category or by tool. |
 | **Toasts** | A status popup after the session goes idle, after compaction, or after a `question` tool call. |
 | **Private report panel** | `/status-provider`, `/tokens_*` and other reports, shown in a TUI panel. Reports are **never sent to the model**. |
 | **CLI** | `status-provider init`, `show`, `config`, `update` from your terminal. |
@@ -165,6 +166,48 @@ opencode --standalone
 *Sidebar with `textVariant: "default"`, `providerNameVariant: "full"`,
 `percentVariant: "both"`. Captured with the V1 plugin; V2 renders the rows
 with the same formatter.*
+
+### Session context panel (local models)
+
+Below the status panel, the sidebar shows **Contexto de sesión** when the
+session's selected model is **local**: its provider (or model) base URL points
+to a loopback host — `localhost`, `127.0.0.0/8` or `::1`. For example, an
+OpenAI-compatible provider at `http://127.0.0.1:8080/v1`. For any other model
+the panel is hidden.
+
+```
+▼ Contexto de sesión        [Cat|Tool]
+  71.2k / 131k  █████░░░░░  54%
+  Resultados tool ████████ ~31.9k  45%
+  System prompt   ███░░░░░ ~12.4k  17%
+  Tools / MCPs    ██░░░░░░  ~9.8k  14%
+  Respuestas      ██░░░░░░  ~8.7k  12%
+  Skills          ██░░░░░░  ~6.1k   9%
+  Otros (1)                 ~2.3k   3%
+```
+
+- **Summary line:** the real context in use against the model's window
+  (`limit.context`). The total comes from OpenCode's context usage for the
+  session, or else from the last assistant message (input + cache read +
+  cache write).
+- **Categories** (`Cat`): system prompt, tool/MCP definitions, skills, user
+  messages, model responses (including reasoning) and tool results. The top 5
+  are shown; the rest are folded into `Otros (N)`.
+- **Tools** (`Tool`): one line per tool with its total, and nested
+  `definición` / `resultados` lines. Top 5 plus `Otros (N)`.
+- **Estimates:** numbers with `~` are estimates. Each part is approximated at
+  about 4 characters per token and then scaled so the parts add up to the real
+  total. The real total has no `~`.
+- **Interaction:** click `Cat` or `Tool` to switch views. Click the title to
+  collapse the panel; collapsed, it shows the total and one stacked bar of the
+  categories. The panel starts expanded.
+- **Scope and refresh:** only the current session (subagents are not
+  included). It updates while a response streams (at most every 0.75 s) and
+  right after each response.
+- **How the data flows:** the TUI estimates messages and tool results. The
+  server estimates the system prompt, skills listing and tool definitions from
+  each outgoing request (`session.hook("context")`) and sends only token
+  counts to the TUI over the private RPC. No prompt text is stored or logged.
 
 ### Slash commands (private report panel)
 
@@ -659,6 +702,7 @@ icon   [◇ Synth]
 | Workspaces | Reports and status are scoped by directory; workspace identity is not checked yet. |
 | OpenAI | Only Codex OAuth logins (`chatgpt-browser`, `chatgpt-headless`) report usage; **Sign in with ChatGPT** (`chatgpt-token-sharing`) shows `Unsupported OpenAI login method`. `/status_status` diagnostics still describe the v1 auth file. |
 | Real-host checks | OpenAI, Gemini, Antigravity and the token reports are unit-tested but not yet checked on a real 2.6.7 host. |
+| Session context panel | Unit-tested, not yet checked on a real host. The split is an estimate (about 4 characters per token). Until the server has seen a request for the session (for example right after a restart), system prompt, skills and tool definitions are missing from the split. |
 
 ## Development
 

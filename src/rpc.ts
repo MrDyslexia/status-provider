@@ -39,6 +39,34 @@ export const StatusProviderRpc = Rpc.define({
         additionalProperties: false,
       },
     },
+    // Per-session server estimate (system prompt, skills listing, tool definitions) for the context panel.
+    context: {
+      input: {
+        type: "object",
+        properties: { sessionID: { type: "string", minLength: 1 } },
+        required: ["sessionID"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          available: { type: "boolean" },
+          system: { type: "number", minimum: 0 },
+          skills: { type: "number", minimum: 0 },
+          tools: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: { name: { type: "string", minLength: 1 }, tokens: { type: "number", minimum: 0 } },
+              required: ["name", "tokens"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["available", "system", "skills", "tools"],
+        additionalProperties: false,
+      },
+    },
     toast: {
       input: {
         type: "object",

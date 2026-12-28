@@ -1,6 +1,19 @@
 import type { Plugin } from "@opencode/plugin";
 import { reportCommands, StatusProviderRpc } from "../rpc.js";
 import type { TuiSessionStatusSurfaces } from "./tui-runtime.js";
+import type { ContextEstimateResponse } from "./v2-context-hook.js";
+
+const noContext = (): ContextEstimateResponse => ({ available: false, system: 0, skills: 0, tools: [] });
+
+function parseSessionInput(input: unknown, message: string): string {
+  if (
+    !input || typeof input !== "object" || Array.isArray(input) ||
+    typeof (input as Record<string, unknown>).sessionID !== "string" ||
+    !(input as Record<string, string>).sessionID ||
+    Object.keys(input).some((key) => key !== "sessionID")
+  ) throw new Error(message);
+  return (input as { sessionID: string }).sessionID;
+}
 
 type ReportInput = { sessionID: string; command: string; arguments?: string };
 
@@ -30,6 +43,7 @@ export async function registerReportRpc(
   context: Pick<Plugin.Context, "rpc" | "session" | "location">,
   runReport: (input: ReportInput) => Promise<string | undefined>,
   loadStatus: (sessionID: string) => Promise<TuiSessionStatusSurfaces>,
+  loadContext: (sessionID: string) => ContextEstimateResponse | Promise<ContextEstimateResponse> = noContext,
 ) {
   async function assertLocation(sessionID: string): Promise<void> {
     const session = await context.session.get({ sessionID });
@@ -49,6 +63,12 @@ export async function registerReportRpc(
       const { sessionID } = input as { sessionID: string };
       await assertLocation(sessionID);
       return await loadStatus(sessionID);
+    },
+    async context(input) {
+      const sessionID = parseSessionInput(input, "Invalid context request");
+      await assertLocation(sessionID);
+      const estimate = await loadContext(sessionID);
+      return { ...estimate, tools: estimate.tools.map((tool) => ({ name: tool.name, tokens: tool.tokens })) };
     },
     async toast(input) {
       if (

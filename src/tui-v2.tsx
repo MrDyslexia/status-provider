@@ -1,6 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import { Plugin } from "@opencode/plugin/tui";
 import { Show, createEffect, createSignal } from "solid-js";
+import { RGBA } from "@opentui/core";
 import type { TuiPluginApi } from "@opencode-ai/plugin/tui";
 import { createReportState } from "./lib/v2-report-state.js";
 import {
@@ -14,6 +15,10 @@ import { loadTuiHomeCompactStatus } from "./lib/tui-runtime.js";
 import { getCompactStatusText } from "./lib/tui-panel-state.js";
 import type { CompactStatusState } from "./lib/tui-panel-state.js";
 import { reportCommands, StatusProviderRpc } from "./rpc.js";
+import { formatContextTotal, getContextPanelHeader, mixColor, renderContextPanel, type ContextView } from "./lib/context-panel-format.js";
+import { createContextPanelStore, createRefreshScheduler } from "./lib/context-panel-state.js";
+import { classifyContextEvent, loadContextPanel, type ContextPanelData } from "./lib/v2-context-panel.js";
+import { parseContextEstimate } from "./lib/v2-context-hook.js";
 
 const panelName = "status-provider.report";
 
@@ -79,6 +84,103 @@ export default Plugin.define({
     const unregisterSidebar = context.ui.slot({
       append: "sidebar.content",
       render: (input) => <Sidebar sessionID={input.sessionID} />,
+    });
+    // "Contexto de sesión": local models only; logic lives in the pure context-* modules.
+    const locationRef = () => context.location ?? context.data.location.default();
+    const contextPanels = createContextPanelStore<ContextPanelData>((sessionID) => loadContextPanel({
+      selection(id) {
+        const current = context.ui.model.current();
+        if (current) return { providerID: current.providerID, modelID: current.modelID };
+        const model = context.data.session.get(id)?.model;
+        return model ? { providerID: model.providerID, modelID: model.id } : undefined;
+      },
+      async providers() {
+        if (!context.data.location.provider.list(locationRef())) await context.data.location.provider.sync(locationRef());
+        return context.data.location.provider.list(locationRef()) ?? [];
+      },
+      async models() {
+        if (!context.data.location.model.list(locationRef())) await context.data.location.model.sync(locationRef());
+        return context.data.location.model.list(locationRef()) ?? [];
+      },
+      messages: (id) => context.data.session.message.list(id),
+      usage: (id) => context.client.experimental.session.contextUsage({ sessionID: id }),
+      server: async (id) => parseContextEstimate(await rpc.context({ sessionID: id }, { location: locationRef() })),
+    }, sessionID), () => setRevision((value) => value + 1));
+    const contextRefresh = createRefreshScheduler(750, (sessionID) => void contextPanels.refresh(sessionID));
+    const [contextView, setContextView] = createSignal<ContextView>("cat");
+    const [contextCollapsed, setContextCollapsed] = createSignal(false);
+    type Color = { r: number; g: number; b: number; a: number };
+    const isColor = (value: unknown): value is Color =>
+      !!value && typeof value === "object" && ["r", "g", "b", "a"].every((key) => typeof (value as Record<string, unknown>)[key] === "number");
+    // Single color, intensity by weight (P5 B): blend from the muted text color to the primary action color.
+    const weightColor = (weight: number) => {
+      const strong = context.theme?.text?.action?.primary?.base ?? context.theme?.text?.base;
+      const muted = context.theme?.text?.muted;
+      if (!isColor(strong) || !isColor(muted)) return strong;
+      const mixed = mixColor(muted, strong, 0.35 + 0.65 * weight);
+      return RGBA.fromValues(mixed.r, mixed.g, mixed.b, mixed.a);
+    };
+    function ContextPanel(props: { sessionID: string }) {
+      createEffect(() => {
+        context.ui.model.current();
+        contextRefresh.now(props.sessionID);
+      });
+      const data = () => { revision(); return contextPanels.get(props.sessionID); };
+      const error = () => { revision(); return contextPanels.error(props.sessionID); };
+      const lines = () => {
+        const value = data();
+        if (value?.status !== "ready") return [];
+        return renderContextPanel(value.breakdown, {
+          view: contextView(), collapsed: contextCollapsed(), ...(value.limit ? { limit: value.limit } : {}),
+        });
+      };
+      const header = () => getContextPanelHeader({ view: contextView(), collapsed: contextCollapsed() });
+      // Hidden unless the last successful load found a local model; a later error keeps the data and adds a line.
+      return <Show when={data()?.status === "ready"}>
+        <box gap={0}>
+          <box flexDirection="row" justifyContent="space-between">
+            <box onMouseUp={() => setContextCollapsed((value) => !value)}>
+              <text fg={context.theme?.text?.base} wrapMode="none">{`${header().arrow} ${header().title}`}</text>
+            </box>
+            <Show when={!contextCollapsed()} fallback={
+              <text fg={context.theme?.text?.base} wrapMode="none">{(() => {
+                const value = data();
+                return value?.status === "ready" ? formatContextTotal(value.breakdown) : "";
+              })()}</text>
+            }>
+              <box flexDirection="row">
+                {header().segments.map((segment) => (
+                  <box onMouseUp={() => { if (segment.view) setContextView(segment.view); }}>
+                    <text fg={segment.active ? context.theme?.text?.action?.primary?.base : context.theme?.text?.muted} wrapMode="none">
+                      {segment.text}
+                    </text>
+                  </box>
+                ))}
+              </box>
+            </Show>
+          </box>
+          <Show when={error()}>
+            <text fg={context.theme?.text?.muted} wrapMode="none">{`  Error: ${error()}`}</text>
+          </Show>
+          {lines().slice(1).map((line) => (
+            <text fg={line.kind === "summary" ? context.theme?.text?.base : weightColor(line.weight)} wrapMode="none">{line.text}</text>
+          ))}
+        </box>
+      </Show>;
+    }
+    const unregisterContext = context.ui.slot({
+      append: "sidebar.content",
+      render: (input) => <ContextPanel sessionID={input.sessionID} />,
+    });
+    const stopContextEvents = context.data.listen(({ details }) => {
+      const kind = classifyContextEvent(details.type);
+      if (!kind) return;
+      const route = context.ui.router.current();
+      if (route.type !== "session") return;
+      if (details.location && details.location.directory !== locationRef().directory) return;
+      if (details.data && typeof details.data === "object" && "sessionID" in details.data && details.data.sessionID !== route.sessionID) return;
+      if (kind === "complete") contextRefresh.now(route.sessionID);
+      else contextRefresh.request(route.sessionID);
     });
     const unregisterCompact = context.ui.slot({
       append: "prompt.footer.status",
@@ -206,6 +308,10 @@ export default Plugin.define({
     return () => {
       unregister();
       unregisterSidebar();
+      unregisterContext();
+      stopContextEvents();
+      contextRefresh.dispose();
+      contextPanels.dispose();
       unregisterCompact();
       unregisterHome();
       stopStatusEvents();

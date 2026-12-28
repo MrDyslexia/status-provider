@@ -63,6 +63,18 @@ describe("plugin command handled boundary", () => {
     await rm(TEST_RUNTIME_ROOT, { recursive: true, force: true });
   });
 
+  it("keeps the V1 status_provider_info tool on the V1 plugin entrypoint", async () => {
+    const { StatusProviderPlugin } = await import("../src/plugin.js");
+    const hooks = await StatusProviderPlugin({ client: createClient() } as any);
+    const info = (hooks.tool as any)?.status_provider_info;
+
+    expect(info?.description).toBe(
+      "Diagnostics for toast + TUI + pricing + local storage (includes unknown pricing report).",
+    );
+    expect(Object.keys(info?.args ?? {})).toEqual(["refreshGoogleTokens", "skewMs", "force"]);
+    expect(typeof info?.execute).toBe("function");
+  });
+
   it("propagates command-handled sentinel errors to abort command pipeline", async () => {
     const { StatusProviderPlugin } = await import("../src/plugin.js");
     const client = createClient();

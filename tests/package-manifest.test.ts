@@ -64,7 +64,23 @@ describe("package manifest compatibility", () => {
     expect(pkg.devDependencies?.["@opencode/plugin"]).toBe("2.6.7");
   });
 
-  it("keeps the V1 SDK peer because the V2 server runtime still imports its tool helper", () => {
-    expect(pkg.peerDependencies?.["@opencode-ai/plugin"]).toBe("1.17.15");
+  it("does not declare the V1 SDK as a peer, so npm installs resolve only V2 peer ranges", () => {
+    expect(pkg.peerDependencies?.["@opencode-ai/plugin"]).toBeUndefined();
+    expect(pkg.devDependencies?.["@opencode-ai/plugin"]).toBe("1.17.15");
+  });
+
+  it("keeps the V1 SDK out of static runtime imports of the shipped sources", async () => {
+    const { readdir } = await import("node:fs/promises");
+    const srcDir = new URL("../src/", import.meta.url);
+    const entries = await readdir(srcDir, { recursive: true });
+    const offenders: string[] = [];
+    for (const entry of entries) {
+      const path = String(entry).replaceAll("\\", "/");
+      if (!/\.(ts|tsx)$/.test(path) || path.endsWith(".d.ts")) continue;
+      const source = await readFile(new URL(path, srcDir), "utf8");
+      const staticValueImport = /^import\s+(?!type\b)[^;]*?from\s+["']@opencode-ai\/plugin(?:\/[^"']*)?["']/m;
+      if (staticValueImport.test(source)) offenders.push(path);
+    }
+    expect(offenders).toEqual([]);
   });
 });

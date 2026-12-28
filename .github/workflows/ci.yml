@@ -83,13 +83,16 @@ jobs:
           import assert from "node:assert/strict";
           import { readFile } from "node:fs/promises";
 
-          await import("status-provider");
-          await import("status-provider/server");
+          for (const specifier of ["status-provider", "status-provider/server"]) {
+            const mod = await import(specifier);
+            assert.equal(mod.default?.id, "status-provider", `${specifier}: default.id`);
+            assert.equal(typeof mod.default?.setup, "function", `${specifier}: default.setup`);
+          }
 
           const pkg = JSON.parse(await readFile("node_modules/status-provider/package.json", "utf8"));
           assert.equal(pkg.engines?.node, ">=18.0.0");
           EOF
 
-          bun --eval 'const mod = await import("status-provider/tui"); if (typeof mod.default?.tui !== "function") throw new Error("missing tui export");'
+          bun --eval 'const mod = await import("status-provider/tui"); if (mod.default?.id !== "status-provider" || typeof mod.default?.setup !== "function") throw new Error("missing V2 tui plugin export");'
 
           npx status-provider --help >/dev/null

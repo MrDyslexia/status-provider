@@ -15,7 +15,6 @@ import { formatStatusRows } from "./lib/format.js";
 import { formatStatusCommand } from "./lib/status-command-format.js";
 import { runStatusConfigCommand } from "./lib/status-config-command.js";
 import { getProviders } from "./providers/registry.js";
-import { tool } from "@opencode-ai/plugin";
 import {
   aggregateUsage,
   resolveSessionTree,
@@ -2081,42 +2080,6 @@ export const createStatusProviderRuntime = async (
       }
     },
 
-    tool: {
-      status_provider_info: tool({
-        description:
-          "Diagnostics for toast + TUI + pricing + local storage (includes unknown pricing report).",
-        args: {
-          refreshGoogleTokens: tool.schema
-            .boolean()
-            .optional()
-            .describe("If true, refresh Google Antigravity access tokens before reporting"),
-          skewMs: tool.schema
-            .number()
-            .int()
-            .min(0)
-            .optional()
-            .describe("Refresh tokens expiring within this window (ms). Default: 120000"),
-          force: tool.schema
-            .boolean()
-            .optional()
-            .describe("If true, refresh even if cached token looks valid"),
-        },
-        async execute(args, context) {
-          const out = await buildProviderInfoReport({
-            refreshGoogleTokens: args.refreshGoogleTokens,
-            skewMs: args.skewMs,
-            force: args.force,
-            sessionID: context.sessionID,
-            generatedAtMs: Date.now(),
-          });
-          if (!out) return "";
-          context.metadata({ title: "Status Provider Info" });
-          await injectRawOutput(context.sessionID, out);
-          return ""; // Empty return - output already injected with noReply
-        },
-      }),
-    },
-
     // Event hook for session.idle and session.compacted
     event: async ({ event }: { event: PluginEvent }) => {
       const sessionID = event.properties.sessionID;
@@ -2225,8 +2188,59 @@ export const createStatusProviderRuntime = async (
     }
   }
 
-  return { hooks, runReport, loadStatusSurfaces, dispose };
+  /** Execute the V1 `status_provider_info` tool (registered only by the V1 entrypoint). */
+  async function runProviderInfoTool(
+    args: { refreshGoogleTokens?: boolean; skewMs?: number; force?: boolean },
+    context: { sessionID: string; metadata(input: { title?: string }): void },
+  ): Promise<string> {
+    const out = await buildProviderInfoReport({
+      refreshGoogleTokens: args.refreshGoogleTokens,
+      skewMs: args.skewMs,
+      force: args.force,
+      sessionID: context.sessionID,
+      generatedAtMs: Date.now(),
+    });
+    if (!out) return "";
+    context.metadata({ title: "Status Provider Info" });
+    await injectRawOutput(context.sessionID, out);
+    return ""; // Empty return - output already injected with noReply
+  }
+
+  return { hooks, runReport, loadStatusSurfaces, runProviderInfoTool, dispose };
 };
 
-export const StatusProviderPlugin: Plugin = async (input) =>
-  (await createStatusProviderRuntime(input)).hooks;
+/**
+ * V1 entrypoint. The V1 SDK `tool` helper is loaded lazily here so the V2 server
+ * (which shares `createStatusProviderRuntime`) never imports `@opencode-ai/plugin`
+ * at runtime and the published package needs no V1 peer.
+ */
+export const StatusProviderPlugin: Plugin = async (input) => {
+  const runtime = await createStatusProviderRuntime(input);
+  const { tool } = await import("@opencode-ai/plugin");
+  return {
+    ...runtime.hooks,
+    tool: {
+      status_provider_info: tool({
+        description:
+          "Diagnostics for toast + TUI + pricing + local storage (includes unknown pricing report).",
+        args: {
+          refreshGoogleTokens: tool.schema
+            .boolean()
+            .optional()
+            .describe("If true, refresh Google Antigravity access tokens before reporting"),
+          skewMs: tool.schema
+            .number()
+            .int()
+            .min(0)
+            .optional()
+            .describe("Refresh tokens expiring within this window (ms). Default: 120000"),
+          force: tool.schema
+            .boolean()
+            .optional()
+            .describe("If true, refresh even if cached token looks valid"),
+        },
+        execute: (args, context) => runtime.runProviderInfoTool(args, context),
+      }),
+    },
+  };
+};

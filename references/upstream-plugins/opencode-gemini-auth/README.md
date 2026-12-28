@@ -4,33 +4,52 @@
 ![Version](https://img.shields.io/npm/v/opencode-gemini-auth)
 
 > [!WARNING]
-> Google has stated that using Gemini CLI OAuth with third-party software is a
-> policy-violating use case and may trigger abuse detection or account
-> restrictions. It is unclear how aggressively this is enforced for projects
-> like this one, but you should assume there is real risk and use this plugin at
-> your own discretion. If you want the lowest-risk option, use Opencode with
-> your own Gemini API key instead.
+> Google deprecated Gemini Code Assist consumer account access on June 18,
+> 2026. The Gemini CLI OAuth flow no longer works for Gemini Code Assist for
+> individuals, Google AI Pro, or Google AI Ultra accounts: Google stopped
+> serving requests for these tiers and removed the "Login with Google" option.
+> Google says Gemini Code Assist Standard and Enterprise subscriptions remain
+> unchanged. The manual API key flow is also unaffected.
 >
-> See: https://github.com/google-gemini/gemini-cli/discussions/22970
+> Google has also stated that using Gemini CLI OAuth with third-party software
+> is a policy-violating use case and may trigger abuse detection or account
+> restrictions. Use this plugin at your own discretion. For the lowest-risk
+> option, use Opencode with your own Gemini API key instead.
+>
+> Deprecation details: https://developers.google.com/gemini-code-assist/docs/deprecations/code-assist-individuals
+> Policy discussion: https://github.com/google-gemini/gemini-cli/discussions/22970
 
-**Authenticate the Opencode CLI with your Google account.** This plugin enables
-you to use your existing Gemini plan and statuss (including the free tier)
-directly within Opencode.
+**Authenticate the Opencode CLI with an eligible organization-backed Google
+account.** Gemini CLI OAuth is now limited to Gemini Code Assist Standard and
+Enterprise subscriptions. Personal plans and the free tier must use the native
+Gemini API-key flow instead of this plugin.
 
 ## Prerequisites
 
 - [Opencode CLI](https://opencode.ai) installed.
-- A Google account with access to Gemini.
+- A Gemini Code Assist Standard or Enterprise subscription. Consumer Google
+  accounts are no longer supported by this OAuth flow.
 
 ## Installation
 
-Add the plugin to your Opencode configuration file
-(`~/.config/opencode/opencode.json` or similar):
+Add the plugin to your OpenCode configuration file
+(`~/.config/opencode/opencode.json` or similar).
+
+OpenCode V1:
 
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
   "plugin": ["opencode-gemini-auth@latest"]
+}
+```
+
+OpenCode V2:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["opencode-gemini-auth@latest"]
 }
 ```
 
@@ -42,13 +61,23 @@ Add the plugin to your Opencode configuration file
 > a Gemini Code Assist subscription tier. You can still set `projectId` to
 > force a specific project.
 
+### OpenCode V2 Compatibility
+
+OpenCode V2 loads the package's native `./server` entrypoint. It registers the
+Gemini CLI OAuth method through `integration.transform` and rewrites Google
+provider requests and responses through provider-scoped V2 session HTTP hooks.
+The entrypoint targets OpenCode 2.0.14 and uses `Plugin.define` from
+`@opencode/plugin@2.0.14`. Project settings are read through `ctx.provider.get`.
+Provider lookup failures are reported instead of silently selecting another
+Google Cloud project.
+
+The V1 entrypoint remains unchanged. The V2 entrypoint currently covers login
+and model requests; the `/gquota` command, quota tool, retry transport, and TUI
+capacity notifications remain V1-only.
+
 ## Usage
 
-1. **Login**: Run the authentication command in your terminal:
-
-   ```bash
-   opencode auth login
-   ```
+1. **Login**: Run `opencode auth login` on V1 or open `/connect` in OpenCode V2.
 
 2. **Select Provider**: Choose **Google** from the list.
 3. **Authenticate**: Select **OAuth with Google (Gemini CLI)**.
@@ -59,10 +88,10 @@ Add the plugin to your Opencode configuration file
 
 Once authenticated, Opencode will use your Google account for Gemini requests.
 
-To check your current Gemini Code Assist status buckets at any time, run:
+On V1, check your current Gemini Code Assist quota buckets with:
 
 ```bash
-/gstatus
+/gquota
 ```
 
 ## Configuration
@@ -73,7 +102,7 @@ By default, the plugin attempts to provision or find a suitable Google Cloud
 project. To force a specific project, set the `projectId` in your configuration
 or via environment variables:
 
-**File:** `~/.config/opencode/opencode.json`
+OpenCode V1:
 
 ```json
 {
@@ -87,8 +116,26 @@ or via environment variables:
 }
 ```
 
+OpenCode V2:
+
+```json
+{
+  "providers": {
+    "google": {
+      "settings": {
+        "projectId": "your-specific-project-id"
+      }
+    }
+  }
+}
+```
+
 You can also set `OPENCODE_GEMINI_PROJECT_ID`, `GOOGLE_CLOUD_PROJECT`, or
 `GOOGLE_CLOUD_PROJECT_ID` to supply the project ID via environment variables.
+
+In V2, `OPENCODE_GEMINI_PROJECT_ID` overrides the configured project. The
+generic Google variables are fallbacks used only when the provider has no
+configured project, with `GOOGLE_CLOUD_PROJECT` before `GOOGLE_CLOUD_PROJECT_ID`.
 
 ### Proxy
 
@@ -100,7 +147,7 @@ OPENCODE_GEMINI_AUTH_PROXY=http://127.0.0.1:8080 opencode
 ```
 
 This is passed to Bun's `fetch` proxy option and applies to OAuth, token
-refresh, project/status lookup, and Gemini request forwarding.
+refresh, project/quota lookup, and Gemini request forwarding.
 
 ### Model list
 
@@ -254,18 +301,18 @@ If automatic provisioning fails, you may need to set up the project manually:
    (`cloudaicompanion.googleapis.com`).
 4. Configure the `projectId` in your Opencode config as shown above.
 
-### Statuss, Plans, and 429 Errors
+### Quotas, Plans, and 429 Errors
 
-Common causes of `429 RESOURCE_EXHAUSTED` or `STATUS_EXHAUSTED`:
+Common causes of `429 RESOURCE_EXHAUSTED` or `QUOTA_EXHAUSTED`:
 
-- **No project ID configured**: the plugin uses a managed free-tier project, which has lower statuss.
-- **Model-specific limits**: statuss are tracked per model (e.g., `gemini-3-pro-preview` vs `gemini-3-flash-preview`).
-- **Large prompts**: OAuth/Code Assist does not support cached content, so long system prompts and history can burn status quickly.
+- **No project ID configured**: the plugin uses a managed free-tier project, which has lower quotas.
+- **Model-specific limits**: quotas are tracked per model (e.g., `gemini-3-pro-preview` vs `gemini-3-flash-preview`).
+- **Large prompts**: OAuth/Code Assist does not support cached content, so long system prompts and history can burn quota quickly.
 - **Parallel sessions**: multiple Opencode windows can drain the same bucket.
 
 Notes:
 
-- **Gemini CLI auto-fallbacks**: the official CLI may fall back to Flash when Pro statuss are exhausted, so it can appear to “work” even if the Pro bucket is depleted.
+- **Gemini CLI auto-fallbacks**: the official CLI may fall back to Flash when Pro quotas are exhausted, so it can appear to “work” even if the Pro bucket is depleted.
 - **Org-backed Code Assist subscriptions require a project**: if you're using Gemini Code Assist `Standard` or `Enterprise`, set `provider.google.options.projectId` (or `OPENCODE_GEMINI_PROJECT_ID`) and re-authenticate.
 
 ### Debugging
@@ -283,13 +330,13 @@ directory containing sanitized request/response details.
 ## Parity Notes
 
 This plugin mirrors the official Gemini CLI OAuth flow and Code Assist
-endpoints. In particular, project onboarding and status retry handling follow
+endpoints. In particular, project onboarding and quota retry handling follow
 the same behavior patterns as the Gemini CLI.
 
 ### References
 
 - Gemini CLI repository: https://github.com/google-gemini/gemini-cli
-- Gemini CLI status documentation: https://developers.google.com/gemini-code-assist/resources/statuss
+- Gemini CLI quota documentation: https://developers.google.com/gemini-code-assist/resources/quotas
 
 ### Local upstream mirror (optional)
 

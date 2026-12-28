@@ -1,10 +1,11 @@
 import { readFile } from "fs/promises";
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { getOpencodeRuntimeDirCandidates } from "./opencode-runtime-paths.js";
+import { getOpencodeNpmPackageRoots } from "./opencode-npm-cache.js";
 
 const require = createRequire(import.meta.url);
 
@@ -110,9 +111,11 @@ function getCompanionResolvePaths(): string[] {
 
 function getRuntimePackageRoots(): string[] {
   const cacheDirs = getOpencodeRuntimeDirCandidates().cacheDirs;
-  const packageRoots = cacheDirs.map((cacheDir) =>
-    join(cacheDir, "node_modules", COMPANION_PACKAGE_NAME),
-  );
+  // OpenCode V2 npm installs first (newest first), then the V1 cache layouts.
+  const packageRoots = [
+    ...getOpencodeNpmPackageRoots(cacheDirs, COMPANION_PACKAGE_NAME),
+    ...cacheDirs.map((cacheDir) => join(cacheDir, "node_modules", COMPANION_PACKAGE_NAME)),
+  ];
 
   for (const cacheDir of cacheDirs) {
     try {
@@ -331,6 +334,22 @@ async function tryResolvePackageJson(
   return buildInvalidState(COMPANION_PACKAGE_JSON_SPECIFIER, packageJsonPath);
 }
 
+function findPackageRoot(entryPath: string): string | undefined {
+  let dir = dirname(entryPath);
+  for (let depth = 0; depth < 6; depth += 1) {
+    try {
+      const manifest = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { name?: unknown };
+      if (manifest.name === COMPANION_PACKAGE_NAME) return dir;
+    } catch {
+      // keep walking up
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return undefined;
+}
+
 async function tryResolvePackageEntry(
   context: CompanionResolutionContext,
 ): Promise<ResolvedCompanionState | null> {
@@ -339,6 +358,18 @@ async function tryResolvePackageEntry(
     packageEntryPath = resolveCompanionSpecifier(COMPANION_PACKAGE_NAME, context);
   } catch (error) {
     return isFallthroughResolutionError(error) ? null : buildInvalidState(COMPANION_PACKAGE_NAME);
+  }
+
+  // 2.x no longer exports `dist/src/constants.js` (nor always `package.json`): read it
+  // directly from the package root that owns the resolved entry.
+  const packageRoot = findPackageRoot(packageEntryPath);
+  if (packageRoot) {
+    for (const candidatePath of getPackageCredentialPaths(packageRoot)) {
+      const resolved = await tryReadCredentialsPath(COMPANION_PACKAGE_NAME, candidatePath);
+      if (resolved?.credentials.state === "configured") {
+        return resolved;
+      }
+    }
   }
 
   return (

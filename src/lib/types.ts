@@ -450,6 +450,19 @@ export interface AntigravityAccount {
   addedAt: number;
   lastUsed: number;
   rateLimitResetTimes?: Record<string, number>;
+  /** v4 (opencode-antigravity-auth 2.x) fields; only `enabled` affects status. */
+  id?: string;
+  refreshTokenHashes?: string[];
+  enabled?: boolean;
+  lastSwitchReason?: string;
+  coolingDownUntil?: number;
+  cooldownReason?: string;
+  verificationRequired?: boolean;
+  verificationRequiredAt?: number;
+  verificationRequiredReason?: string;
+  verificationUrl?: string;
+  cachedQuota?: Record<string, { remainingFraction?: number; resetTime?: string; modelCount?: number }>;
+  cachedQuotaUpdatedAt?: number;
 }
 
 /** Antigravity accounts file structure */
@@ -472,6 +485,11 @@ export interface GoogleStatusResponse {
   models: Record<
     string,
     {
+      quotaInfo?: {
+        remainingFraction?: number;
+        resetTime?: string;
+      };
+      /** Legacy fixture spelling; the API returns `quotaInfo`. */
       statusInfo?: {
         remainingFraction?: number;
         resetTime?: string;

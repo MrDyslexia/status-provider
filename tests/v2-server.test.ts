@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   registerHttp: vi.fn(),
   setReader: vi.fn(),
   restoreReader: vi.fn(),
+  setGeminiSource: vi.fn(),
+  restoreGeminiSource: vi.fn(),
 }));
 
 vi.mock("../src/plugin.js", () => ({ createStatusProviderRuntime: mocks.createRuntime }));
@@ -18,6 +20,8 @@ vi.mock("../src/lib/v2-anthropic-auth.js", () => ({
 vi.mock("../src/lib/v2-anthropic-http.js", () => ({ registerAnthropicHttpHooks: mocks.registerHttp }));
 vi.mock("../src/lib/anthropic.js", () => ({ setAnthropicAuthStateReader: mocks.setReader }));
 mocks.setReader.mockImplementation(() => mocks.restoreReader);
+vi.mock("../src/lib/google-gemini-cli.js", () => ({ setGeminiCliStatusSource: mocks.setGeminiSource }));
+mocks.setGeminiSource.mockImplementation(() => mocks.restoreGeminiSource);
 
 describe("V2 server report setup", () => {
   it("registers private reports at the plugin location and disposes registration", async () => {
@@ -72,6 +76,11 @@ describe("V2 server report setup", () => {
     await expect(reader()).resolves.toMatchObject({ state: "ok", accessToken: "a" });
     expect(context.integration.connection.active).toHaveBeenCalledWith("anthropic");
     expect(mocks.restoreReader).not.toHaveBeenCalled();
+    expect(mocks.setGeminiSource).toHaveBeenCalledOnce();
+    const geminiSource = mocks.setGeminiSource.mock.calls[0]![0] as { readAuth: () => Promise<unknown> };
+    await expect(geminiSource.readAuth()).resolves.toEqual({ state: "not-configured" });
+    expect(context.integration.connection.active).toHaveBeenCalledWith("google");
+    expect(mocks.restoreGeminiSource).not.toHaveBeenCalled();
     expect(mocks.registerAuth).toHaveBeenCalledWith(context);
     expect(mocks.registerHttp).toHaveBeenCalledWith(context);
     await vi.waitFor(() => expect(event).toHaveBeenCalledWith({
@@ -101,6 +110,7 @@ describe("V2 server report setup", () => {
     expect(stopHttp).toHaveBeenCalledOnce();
     expect(dispose).toHaveBeenCalledOnce();
     expect(mocks.restoreReader).toHaveBeenCalledOnce();
+    expect(mocks.restoreGeminiSource).toHaveBeenCalledOnce();
   });
 
   it("releases runtime, RPC and auth if Anthropic HTTP hook registration fails", async () => {
@@ -108,6 +118,7 @@ describe("V2 server report setup", () => {
     const disposeAuth = vi.fn();
     const disposeReport = vi.fn();
     mocks.restoreReader.mockClear();
+    mocks.restoreGeminiSource.mockClear();
     mocks.createRuntime.mockResolvedValueOnce({ runReport: vi.fn(), dispose: disposeRuntime, hooks: {} });
     mocks.registerReport.mockResolvedValueOnce({ dispose: disposeReport, events: { emit: vi.fn() } });
     mocks.registerAuth.mockResolvedValueOnce({ dispose: disposeAuth });
@@ -120,6 +131,7 @@ describe("V2 server report setup", () => {
     expect(disposeAuth).toHaveBeenCalledOnce();
     expect(disposeReport).toHaveBeenCalledOnce();
     expect(mocks.restoreReader).toHaveBeenCalledOnce();
+    expect(mocks.restoreGeminiSource).toHaveBeenCalledOnce();
   });
 
   it("disposes the runtime if RPC registration fails", async () => {

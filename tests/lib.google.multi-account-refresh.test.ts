@@ -113,6 +113,72 @@ describe("google antigravity multi-account refresh", () => {
     }
   });
 
+  it("calls fetchAvailableModels on the daily host with the Antigravity Hub User-Agent (2.1.2)", async () => {
+    const { readFile } = await import("fs/promises");
+    (readFile as any).mockResolvedValueOnce(
+      JSON.stringify({
+        version: 4,
+        accounts: [{ email: "a@b.com", refreshToken: "rtok-ua", projectId: "proj", addedAt: 0, lastUsed: 0 }],
+      }),
+    );
+    const fetchSpy = vi.fn();
+    fetchSpy.mockResolvedValueOnce({
+      ok: true,
+      json: () => Promise.resolve({ access_token: "new_token", expires_in: 3600 }),
+    });
+    fetchSpy.mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ models: {} }) });
+    vi.stubGlobal("fetch", fetchSpy as any);
+
+    await queryGoogleStatus(["CLAUDE"] as any);
+
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(fetchSpy.mock.calls[1][0]).toBe(
+      "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels",
+    );
+    const init = fetchSpy.mock.calls[1][1];
+    expect(init.method).toBe("POST");
+    expect(init.headers).toEqual({
+      Authorization: "Bearer new_token",
+      "Content-Type": "application/json",
+      "User-Agent": "antigravity/hub/2.24.0 (aidev_client; os_type=darwin; arch=arm64; cl=1000335682)",
+    });
+    expect(JSON.parse(init.body)).toEqual({ project: "proj" });
+  });
+
+  it("reads remaining quota from the upstream quotaInfo field", async () => {
+    const { readFile } = await import("fs/promises");
+    (readFile as any).mockResolvedValueOnce(
+      JSON.stringify({
+        version: 4,
+        accounts: [{ email: "a@b.com", refreshToken: "rtok-q", projectId: "proj", addedAt: 0, lastUsed: 0 }],
+      }),
+    );
+    const fetchSpy = vi.fn();
+    fetchSpy.mockResolvedValueOnce({
+      ok: true,
+      json: () => Promise.resolve({ access_token: "new_token", expires_in: 3600 }),
+    });
+    fetchSpy.mockResolvedValueOnce({
+      ok: true,
+      json: () =>
+        Promise.resolve({
+          models: {
+            "claude-opus-4-5-thinking": {
+              quotaInfo: { remainingFraction: 0.4, resetTime: "2026-01-01T02:00:00Z" },
+            },
+          },
+        }),
+    });
+    vi.stubGlobal("fetch", fetchSpy as any);
+
+    const out = await queryGoogleStatus(["CLAUDE"] as any);
+
+    expect(out).toMatchObject({
+      success: true,
+      models: [{ percentRemaining: 40, resetTimeIso: "2026-01-01T02:00:00Z" }],
+    });
+  });
+
   it("returns a deterministic error when the companion plugin is missing", async () => {
     const { readFile } = await import("fs/promises");
     (readFile as any).mockResolvedValueOnce(

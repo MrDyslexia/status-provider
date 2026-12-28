@@ -25,7 +25,10 @@ vi.mock("../src/lib/opencode-runtime-paths.js", () => ({
   }),
 }));
 
+import { join } from "node:path";
+
 import {
+  getAntigravityAccountsCandidatePaths,
   hasAntigravityAccountsConfigured,
   inspectAntigravityAccountsPresence,
   readAntigravityAccounts,
@@ -144,6 +147,68 @@ describe("google antigravity auth presence", () => {
         lastUsed: 0,
       },
     ]);
+  });
+
+  it("looks in OPENCODE_CONFIG_DIR first, like opencode-antigravity-auth 2.1.2 storage", async () => {
+    const customDir = join("/custom", "opencode-config");
+    const customPath = join(customDir, "antigravity-accounts.json");
+    vi.stubEnv("OPENCODE_CONFIG_DIR", customDir);
+    try {
+      expect(getAntigravityAccountsCandidatePaths()[0]).toBe(customPath);
+      fsMocks.existsSync.mockImplementation((path) => path === customPath);
+      promiseMocks.readFile.mockImplementation(async (path: string) => {
+        if (path !== customPath) throw new Error(`unexpected path ${path}`);
+        return JSON.stringify({
+          version: 4,
+          accounts: [{ email: "user@example.com", refreshToken: "rt", projectId: "p", addedAt: 0, lastUsed: 0 }],
+        });
+      });
+
+      await expect(readAntigravityAccounts()).resolves.toEqual([
+        { email: "user@example.com", refreshToken: "rt", projectId: "p", addedAt: 0, lastUsed: 0 },
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("skips disabled accounts and accepts v4 account fields", async () => {
+    const configPath = getAntigravityAccountsCandidatePaths()[0]!;
+    fsMocks.existsSync.mockImplementation((path) => path === configPath);
+    const enabled = {
+      id: "acc-1",
+      email: "on@example.com",
+      refreshToken: "rt-on",
+      refreshTokenHashes: ["h1"],
+      projectId: "p-on",
+      managedProjectId: "m-on",
+      addedAt: 1,
+      lastUsed: 2,
+      enabled: true,
+      coolingDownUntil: 3,
+      cooldownReason: "network-error",
+      verificationRequired: false,
+      cachedQuota: { claude: { remainingFraction: 0.5, modelCount: 1 } },
+      cachedQuotaUpdatedAt: 4,
+    };
+    promiseMocks.readFile.mockResolvedValue(
+      JSON.stringify({
+        version: 4,
+        activeIndex: 0,
+        accounts: [
+          enabled,
+          { email: "off@example.com", refreshToken: "rt-off", projectId: "p-off", addedAt: 0, lastUsed: 0, enabled: false },
+        ],
+      }),
+    );
+
+    await expect(inspectAntigravityAccountsPresence()).resolves.toMatchObject({
+      state: "present",
+      selectedPath: configPath,
+      accountCount: 2,
+      validAccountCount: 1,
+    });
+    await expect(readAntigravityAccounts()).resolves.toEqual([enabled]);
   });
 
   it("treats a present file with no valid refresh tokens as present but not configured", async () => {

@@ -388,6 +388,35 @@ describe("google gemini cli companion resolution", () => {
     });
   });
 
+  it("reads credentials from the newest OpenCode V2 npm cache install", async () => {
+    const runtimeCacheDir = join(tempDir, "cache", "opencode");
+    const specDir = join(runtimeCacheDir, "npm", "opencode-gemini-auth@latest");
+    const olderRoot = join(specDir, "1798000000000", "node_modules", "opencode-gemini-auth");
+    const newerRoot = join(specDir, "1799000000000", "node_modules", "opencode-gemini-auth");
+    mkdirSync(join(olderRoot, "dist"), { recursive: true });
+    mkdirSync(join(newerRoot, "dist"), { recursive: true });
+    writeFileSync(
+      join(olderRoot, "dist", "index.js"),
+      "var GEMINI_CLIENT_ID = 'old-id';\nvar GEMINI_CLIENT_SECRET = 'old-secret';\n",
+      "utf8",
+    );
+    const newerPath = join(newerRoot, "dist", "index.js");
+    writeGeminiCredentials(newerPath, { declaration: "var" });
+    moduleMocks.runtimeDirs.value = { cacheDirs: [runtimeCacheDir] };
+    moduleMocks.resolveImpl.mockImplementation(() => {
+      throw moduleNotFound();
+    });
+
+    const mod = await import("../src/lib/google-gemini-cli-companion.js");
+
+    await expect(mod.resolveGeminiCliClientCredentials()).resolves.toMatchObject({
+      state: "configured",
+      clientId: "client-id",
+      clientSecret: "client-secret",
+      resolvedPath: newerPath,
+    });
+  });
+
   it("reads credentials from a nested node_modules structure in runtime packages directory", async () => {
     const runtimeCacheDir = join(tempDir, "cache", "opencode");
     const packageRoot = join(runtimeCacheDir, "packages", "opencode-gemini-auth-1.0.0");

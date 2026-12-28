@@ -332,6 +332,67 @@ describe("google antigravity companion resolution", () => {
     });
   });
 
+  it("reads constants from the newest OpenCode V2 npm cache install", async () => {
+    const runtimeCacheDir = join(tempDir, "cache", "opencode");
+    const specDir = join(runtimeCacheDir, "npm", "opencode-antigravity-auth@latest");
+    const olderRoot = join(specDir, "1798000000000", "node_modules", "opencode-antigravity-auth");
+    const newerRoot = join(specDir, "1799000000000", "node_modules", "opencode-antigravity-auth");
+    mkdirSync(join(olderRoot, "dist", "src"), { recursive: true });
+    mkdirSync(join(newerRoot, "dist", "src"), { recursive: true });
+    writeFileSync(
+      join(olderRoot, "dist", "src", "constants.js"),
+      "export const ANTIGRAVITY_CLIENT_ID = 'old-id';\nexport const ANTIGRAVITY_CLIENT_SECRET = 'old-secret';\n",
+      "utf8",
+    );
+    const newerPath = join(newerRoot, "dist", "src", "constants.js");
+    writeAntigravityCredentials(newerPath);
+    moduleMocks.runtimeDirs.value = { cacheDirs: [runtimeCacheDir] };
+    moduleMocks.resolveImpl.mockImplementation(() => {
+      throw moduleNotFound();
+    });
+
+    const mod = await import("../src/lib/google-antigravity-companion.js");
+
+    await expect(mod.resolveAntigravityClientCredentials()).resolves.toMatchObject({
+      state: "configured",
+      clientId: "client-id",
+      clientSecret: "client-secret",
+      resolvedPath: newerPath,
+    });
+  });
+
+  it("reads the constants file directly when the package does not export it", async () => {
+    const packageRoot = join(tempDir, "node_modules", "opencode-antigravity-auth");
+    const entryPath = join(packageRoot, "dist", "index.js");
+    const constantsPath = join(packageRoot, "dist", "src", "constants.js");
+    mkdirSync(join(packageRoot, "dist", "src"), { recursive: true });
+    writeFileSync(
+      join(packageRoot, "package.json"),
+      JSON.stringify({ name: "opencode-antigravity-auth", version: "2.1.2" }),
+      "utf8",
+    );
+    writeFileSync(entryPath, 'export * from "./src/plugin.js";\n', "utf8");
+    writeAntigravityCredentials(constantsPath);
+    moduleMocks.resolveImpl.mockImplementation((specifier) => {
+      if (specifier === "opencode-antigravity-auth") {
+        return entryPath;
+      }
+      if (specifier.startsWith("opencode-antigravity-auth/")) {
+        throw packagePathNotExported();
+      }
+      throw moduleNotFound();
+    });
+
+    const mod = await import("../src/lib/google-antigravity-companion.js");
+
+    await expect(mod.resolveAntigravityClientCredentials()).resolves.toMatchObject({
+      state: "configured",
+      clientId: "client-id",
+      clientSecret: "client-secret",
+      resolvedPath: constantsPath,
+    });
+  });
+
   it("reads credentials from a nested node_modules structure in runtime packages directory", async () => {
     const runtimeCacheDir = join(tempDir, "cache", "opencode");
     const packageRoot = join(runtimeCacheDir, "packages", "opencode-antigravity-auth-1.0.0");

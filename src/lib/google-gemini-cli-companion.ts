@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { getOpencodeRuntimeDirCandidates } from "./opencode-runtime-paths.js";
+import { getOpencodeNpmPackageRoots } from "./opencode-npm-cache.js";
 
 const require = createRequire(import.meta.url);
 
@@ -110,9 +111,11 @@ function getCompanionResolvePaths(): string[] {
 
 function getRuntimePackageRoots(): string[] {
   const cacheDirs = getOpencodeRuntimeDirCandidates().cacheDirs;
-  const packageRoots = cacheDirs.map((cacheDir) =>
-    join(cacheDir, "node_modules", COMPANION_PACKAGE_NAME),
-  );
+  // OpenCode V2 npm installs first (newest first), then the V1 cache layouts.
+  const packageRoots = [
+    ...getOpencodeNpmPackageRoots(cacheDirs, COMPANION_PACKAGE_NAME),
+    ...cacheDirs.map((cacheDir) => join(cacheDir, "node_modules", COMPANION_PACKAGE_NAME)),
+  ];
 
   for (const cacheDir of cacheDirs) {
     try {

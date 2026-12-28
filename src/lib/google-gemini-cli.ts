@@ -31,11 +31,71 @@ const GEMINI_CLI_AUTH_KEYS = [
 ] as const satisfies readonly GeminiCliAuthSourceKey[];
 
 const GEMINI_TOKEN_REFRESH_URL = "https://oauth2.googleapis.com/token";
-const GEMINI_STATUS_API_URL = "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserStatus";
+// Same endpoint, body and headers as opencode-gemini-auth 2.0.1 `retrieveUserQuota`.
+const GEMINI_STATUS_API_URL = "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota";
 const GEMINI_TOKEN_TIMEOUT_MS = 8_000;
 const GEMINI_STATUS_TIMEOUT_MS = 6_000;
 const GEMINI_ACCOUNTS_CONCURRENCY = 3;
-const GEMINI_CLI_USER_AGENT = `GeminiCLI/status-provider (${process.platform}; ${process.arch})`;
+const GEMINI_CLI_VERSION = "0.44.0-nightly.20260521.g57c42a5c4";
+const GEMINI_CLI_DEFAULT_MODEL = "gemini-code-assist";
+const GEMINI_CLI_DEFAULT_SURFACE = "terminal";
+
+/**
+ * Shown when Google rejects a freshly refreshed token: since 2026-06-18 Gemini Code Assist
+ * serves only Standard/Enterprise subscriptions (opencode-gemini-auth 2.0.1 README).
+ */
+export const GEMINI_CLI_UNSUPPORTED_TIER_ERROR =
+  "Unsupported account tier (Gemini Code Assist Standard/Enterprise required)";
+
+function buildGeminiCliUserAgent(): string {
+  const version = normalizeString(process.env.OPENCODE_GEMINI_CLI_VERSION) ?? GEMINI_CLI_VERSION;
+  const surface =
+    normalizeString(process.env.GEMINI_CLI_SURFACE) ??
+    normalizeString(process.env.SURFACE) ??
+    GEMINI_CLI_DEFAULT_SURFACE;
+  return `GeminiCLI/${version}/${GEMINI_CLI_DEFAULT_MODEL} (${process.platform}; ${process.arch}; ${surface})`;
+}
+
+function createGeminiActivityRequestId(): string {
+  return Math.random().toString(36).substring(7);
+}
+
+/** Auth override result: an account from another auth store, or an explicit "not configured". */
+export type GeminiCliAuthOverride =
+  | { state: "account"; entry: GeminiCliOAuthAuthData }
+  | { state: "not-configured" };
+
+/**
+ * Optional credential/project source consulted before the V1 auth file and config (for example
+ * the V2 host connection). `readAuth` returning `undefined` falls back to the auth file unchanged.
+ * Sources never refresh or persist host credentials.
+ */
+export type GeminiCliStatusSource = {
+  readAuth(): Promise<GeminiCliAuthOverride | undefined>;
+  readProjectId(): Promise<string | undefined>;
+};
+
+let statusSource: GeminiCliStatusSource | undefined;
+
+/** Install (or clear) the source. The returned restore only clears it while still installed. */
+export function setGeminiCliStatusSource(source: GeminiCliStatusSource | undefined): () => void {
+  statusSource = source;
+  return () => {
+    if (statusSource === source) statusSource = undefined;
+  };
+}
+
+async function readGeminiCliAuth(): Promise<AuthData | null> {
+  let override: GeminiCliAuthOverride | undefined;
+  try {
+    override = await statusSource?.readAuth();
+  } catch {
+    override = undefined;
+  }
+  if (override?.state === "not-configured") return null;
+  if (override?.state === "account") return { google: override.entry } as AuthData;
+  return readAuthFileCached({ maxAgeMs: DEFAULT_GEMINI_CLI_AUTH_CACHE_MAX_AGE_MS });
+}
 
 type RefreshParts = {
   refreshToken: string;
@@ -215,6 +275,17 @@ export async function resolveGeminiCliConfiguredProjectId(
     return explicitEnvProjectId;
   }
 
+  if (statusSource) {
+    try {
+      const sourceProjectId = normalizeString(await statusSource.readProjectId());
+      if (sourceProjectId) {
+        return sourceProjectId;
+      }
+    } catch {
+      // ignore and fall back to the V1 config path below
+    }
+  }
+
   if (client?.config?.get) {
     try {
       const result = await client.config.get();
@@ -236,7 +307,7 @@ export async function resolveGeminiCliConfiguredProjectId(
 
 export async function inspectGeminiCliAuthPresence(client?: ConfigClient): Promise<GeminiCliAuthPresence> {
   const [auth, configuredProjectId] = await Promise.all([
-    readAuthFileCached({ maxAgeMs: DEFAULT_GEMINI_CLI_AUTH_CACHE_MAX_AGE_MS }),
+    readGeminiCliAuth(),
     resolveGeminiCliConfiguredProjectId(client),
   ]);
   const accountCount = countGeminiCliAuthEntries(auth);
@@ -412,7 +483,8 @@ async function retrieveGeminiCliStatus(
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${accessToken}`,
-        "User-Agent": GEMINI_CLI_USER_AGENT,
+        "User-Agent": buildGeminiCliUserAgent(),
+        "x-activity-request-id": createGeminiActivityRequestId(),
       },
       body: JSON.stringify({ project: projectId }),
     },
@@ -580,11 +652,19 @@ async function fetchAccountStatus(params: {
         if ("error" in retryToken) {
           return { success: false, error: retryToken.error, accountEmail };
         }
-        status = await retrieveGeminiCliStatus(
-          retryToken.accessToken,
-          params.account.projectId,
-          params.timeoutMs,
-        );
+        try {
+          status = await retrieveGeminiCliStatus(
+            retryToken.accessToken,
+            params.account.projectId,
+            params.timeoutMs,
+          );
+        } catch (retryErr) {
+          // A fresh token that is still forbidden means Google refuses this account tier.
+          if (retryErr instanceof Error && retryErr.message.endsWith("auth error: 403")) {
+            return { success: false, error: GEMINI_CLI_UNSUPPORTED_TIER_ERROR, accountEmail };
+          }
+          throw retryErr;
+        }
       } else {
         throw err;
       }
@@ -612,7 +692,7 @@ export async function queryGeminiCliStatus(
   options: { requestTimeoutMs?: number } = {},
 ): Promise<GeminiCliResult> {
   const [auth, configuredProjectId] = await Promise.all([
-    readAuthFileCached({ maxAgeMs: DEFAULT_GEMINI_CLI_AUTH_CACHE_MAX_AGE_MS }),
+    readGeminiCliAuth(),
     resolveGeminiCliConfiguredProjectId(client),
   ]);
   const accounts = resolveGeminiCliAccounts(auth, configuredProjectId);

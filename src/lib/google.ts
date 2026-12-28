@@ -44,8 +44,12 @@ import {
 // Constants
 // =============================================================================
 
-const GOOGLE_STATUS_API_URL = "https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels";
-const USER_AGENT = "antigravity/1.11.9 darwin/arm64";
+// Same host and Hub User-Agent as opencode-antigravity-auth 2.1.2 quota.js/constants.js
+// (ANTIGRAVITY_ENDPOINT_DAILY, getAntigravityUserAgent() at ANTIGRAVITY_VERSION_FALLBACK).
+const GOOGLE_STATUS_API_URL =
+  "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels";
+const USER_AGENT =
+  "antigravity/hub/2.24.0 (aidev_client; os_type=darwin; arch=arm64; cl=1000335682)";
 
 const GOOGLE_TOKEN_REFRESH_URL = "https://oauth2.googleapis.com/token";
 
@@ -93,8 +97,11 @@ export function getAntigravityAccountsCandidatePaths(): string[] {
   // Prefer OpenCode runtime dirs (xdg-basedir semantics), but include both
   // config and data as candidates for compatibility with older variants.
   const { configDirs, dataDirs } = getOpencodeRuntimeDirCandidates();
+  // opencode-antigravity-auth 2.1.2 stores accounts in OPENCODE_CONFIG_DIR when it is set.
+  const explicitConfigDir = process.env.OPENCODE_CONFIG_DIR?.trim();
 
   const candidates = [
+    ...(explicitConfigDir ? [join(explicitConfigDir, "antigravity-accounts.json")] : []),
     ...configDirs.map((d) => join(d, "antigravity-accounts.json")),
     ...dataDirs.map((d) => join(d, "antigravity-accounts.json")),
   ];
@@ -124,9 +131,12 @@ async function readAntigravityAccountsFile(path: string): Promise<AntigravityAcc
       };
     }
 
+    // Disabled accounts (v4 `enabled: false`) are skipped like the upstream account pool does.
     const validAccounts = file.accounts.filter(
       (account) =>
-        typeof account.refreshToken === "string" && account.refreshToken.trim().length > 0,
+        account.enabled !== false &&
+        typeof account.refreshToken === "string" &&
+        account.refreshToken.trim().length > 0,
     );
 
     return {
@@ -480,12 +490,14 @@ function extractModelStatuss(
     }
 
     if (modelInfo) {
-      const remainingFraction = modelInfo.statusInfo?.remainingFraction ?? 0;
+      // The API field is `quotaInfo`; `statusInfo` is kept for compatibility with older fixtures.
+      const info = modelInfo.quotaInfo ?? modelInfo.statusInfo;
+      const remainingFraction = info?.remainingFraction ?? 0;
       statuss.push({
         modelId,
         displayName: modelConfig.display,
         percentRemaining: Math.round(remainingFraction * 100),
-        resetTimeIso: modelInfo.statusInfo?.resetTime,
+        resetTimeIso: info?.resetTime,
         accountEmail,
       });
     }

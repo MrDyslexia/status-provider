@@ -1,4 +1,4 @@
-import { apportion, type ContextBreakdown } from "./context-estimate.js";
+import { type ContextBreakdown } from "./context-estimate.js";
 import { padLeft, padRight } from "./format-utils.js";
 
 /**
@@ -10,7 +10,7 @@ export type ContextView = "cat" | "tool";
 
 export interface ContextPanelLine {
   readonly text: string;
-  readonly kind: "header" | "summary" | "row" | "group" | "nested" | "others" | "stacked" | "empty";
+  readonly kind: "header" | "summary" | "row" | "group" | "nested" | "others" | "empty";
   /** 0..1 share of the largest value in the view; drives color intensity. */
   readonly weight: number;
 }
@@ -28,7 +28,6 @@ const TOP = 5;
 const SUMMARY_BAR = 10;
 const NUMBER_WIDTH = 6;
 const PERCENT_WIDTH = 4;
-const STACK_CHARS = ["▓", "▒", "░"] as const;
 
 export function formatContextTokens(count: number): string {
   const n = Math.max(0, Math.round(count));
@@ -81,13 +80,6 @@ export function topWithOthers<T>(items: readonly T[], value: (item: T) => number
   };
 }
 
-/** One bar that splits `width` cells between the values, alternating shades per segment. */
-export function stackedBar(values: readonly number[], width: number): string {
-  const cells = apportion(values, width);
-  if (cells.every((cell) => cell === 0)) return "░".repeat(width);
-  return cells.filter((cell) => cell > 0).map((cell, index) => STACK_CHARS[index % STACK_CHARS.length]!.repeat(cell)).join("");
-}
-
 export interface Rgba { r: number; g: number; b: number; a: number }
 
 /** Linear mix from `from` (t = 0) to `to` (t = 1), used for the single-color intensity scale. */
@@ -111,26 +103,23 @@ export function renderContextPanel(breakdown: ContextBreakdown, options: Context
   const used = breakdown.realTotal ?? breakdown.total;
   const usedText = formatContextTotal(breakdown);
 
+  // Used / window summary; also the whole body of the collapsed panel.
+  const summary: ContextPanelLine = options.limit && options.limit > 0
+    ? {
+      kind: "summary", weight: 1,
+      text: `  ${usedText} / ${formatContextTokens(options.limit)}  ${fillBar(Math.min(used, options.limit), options.limit, SUMMARY_BAR)}  ${Math.round((used / options.limit) * 100)}%`,
+    }
+    : { kind: "summary", weight: 1, text: `  ${usedText}` };
+
   if (options.collapsed) {
-    return [
-      { kind: "header", weight: 1, text: `${headLeft}${padLeft(usedText, Math.max(1, width - headLeft.length))}` },
-      { kind: "stacked", weight: 1, text: `  ${stackedBar(breakdown.categories.map((item) => item.tokens), width - 2)}` },
-    ];
+    return [{ kind: "header", weight: 1, text: headLeft }, summary];
   }
 
   const switchText = header.segments.map((segment) => segment.text).join("");
   const lines: ContextPanelLine[] = [
     { kind: "header", weight: 1, text: `${padRight(headLeft, Math.max(headLeft.length + 1, width - switchText.length))}${switchText}` },
+    summary,
   ];
-  if (options.limit && options.limit > 0) {
-    const percent = Math.round((used / options.limit) * 100);
-    lines.push({
-      kind: "summary", weight: 1,
-      text: `  ${usedText} / ${formatContextTokens(options.limit)}  ${fillBar(Math.min(used, options.limit), options.limit, SUMMARY_BAR)}  ${percent}%`,
-    });
-  } else {
-    lines.push({ kind: "summary", weight: 1, text: `  ${usedText}` });
-  }
 
   const denominator = breakdown.total > 0 ? breakdown.total : 1;
   const tail = (value: number) =>

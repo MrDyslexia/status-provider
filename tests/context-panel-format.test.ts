@@ -5,7 +5,6 @@ import {
   mixColor,
   nextContextView,
   renderContextPanel,
-  stackedBar,
   topWithOthers,
 } from "../src/lib/context-panel-format.js";
 import type { ContextBreakdown } from "../src/lib/context-estimate.js";
@@ -105,17 +104,22 @@ describe("tool view", () => {
 });
 
 describe("collapsed panel", () => {
-  it("shows title, real total and a stacked category bar", () => {
+  it("shows the title and the summary line (used / window, bar, percent)", () => {
     expect(text(real, "cat", true)).toEqual([
-      "▶ Contexto de sesión             71.2k",
-      `  ${"▓".repeat(6)}${"▒".repeat(5)}${"░".repeat(3)}${"▓".repeat(1)}${"▒".repeat(5)}${"░".repeat(16)}`,
+      "▶ Contexto de sesión",
+      "  71.2k / 131k  █████░░░░░  54%",
     ]);
-    expect(text(estimatedOnly, "tool", true)[0]).toBe("▶ Contexto de sesión            ~71.2k");
+    expect(text(estimatedOnly, "tool", true)).toEqual([
+      "▶ Contexto de sesión",
+      "  ~71.2k / 131k  █████░░░░░  54%",
+    ]);
   });
 
-  it("builds stacked bars that fill the width and skip empty segments", () => {
-    expect(stackedBar([1, 0, 1], 4)).toBe("▓▓▒▒");
-    expect(stackedBar([0, 0], 4)).toBe("░░░░");
+  it("shows only the used total when the model window is unknown", () => {
+    expect(renderContextPanel(real, { view: "cat", collapsed: true, width: 38 }).map((line) => line.text)).toEqual([
+      "▶ Contexto de sesión",
+      "  71.2k",
+    ]);
   });
 });
 

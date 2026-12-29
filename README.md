@@ -199,8 +199,8 @@ the panel is hidden.
   about 4 characters per token and then scaled so the parts add up to the real
   total. The real total has no `~`.
 - **Interaction:** click `Cat` or `Tool` to switch views. Click the title to
-  collapse the panel; collapsed, it shows the total and one stacked bar of the
-  categories. The panel starts expanded.
+  collapse the panel; collapsed, it keeps only the summary line (used / window,
+  bar and percent). The panel starts expanded.
 - **Scope and refresh:** only the current session (subagents are not
   included). It updates while a response streams (at most every 0.75 s) and
   right after each response.

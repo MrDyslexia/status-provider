@@ -551,8 +551,13 @@ describe("init installer planning and merge behavior", () => {
     });
 
     expect(code).toBe(0);
-    expect(runOpencode).toHaveBeenCalledOnce();
-    expect(runOpencode).toHaveBeenCalledWith(["plugin", "add", "status-provider"]);
+    // Read-only checks (auth list, plugin list) run before the confirmation; the only
+    // mutating command for an auto-mode run with nothing chosen is the plugin registration.
+    expect(runOpencode.mock.calls.map((call) => call[0])).toEqual([
+      ["auth", "list", "--format", "json"],
+      ["plugin", "list"],
+      ["plugin", "add", "status-provider"],
+    ]);
     expect(prompts.successCalls).toContain(
       "Registered status-provider with `opencode plugin add status-provider`",
     );
@@ -620,14 +625,17 @@ describe("init installer planning and merge behavior", () => {
     expect(existsSync(join(tempDir, "status-provider", "config.json"))).toBe(false);
   });
 
-  it("returns zero without running opencode when the user cancels before applying changes", async () => {
+  it("returns zero without changing OpenCode when the user cancels before applying changes", async () => {
     const prompts = createPromptStub({ ...TOAST_PROMPTS, confirmValues: [false] });
     const runOpencode = okRunner();
 
     const code = await runInitInstaller({ cwd: tempDir, prompts: prompts as any, runOpencode });
 
     expect(code).toBe(0);
-    expect(runOpencode).not.toHaveBeenCalled();
+    expect(runOpencode.mock.calls.map((call) => call[0])).toEqual([
+      ["auth", "list", "--format", "json"],
+      ["plugin", "list"],
+    ]);
     expect(existsSync(join(tempDir, "status-provider", "config.json"))).toBe(false);
   });
 

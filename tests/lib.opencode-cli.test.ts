@@ -47,4 +47,22 @@ describe("opencode CLI runner", () => {
     expect(result.stdout.trim()).toBe("args:plugin add status-provider");
     expect(result.stderr.trim()).toBe("boom");
   });
+
+  it("inherits stdio for interactive runs and still reports the exit code", async () => {
+    tempDir = mkdtempSync(join(tmpdir(), "status-provider-opencode-interactive-"));
+    if (process.platform === "win32") {
+      writeFileSync(join(tempDir, "opencode.cmd"), "@echo off\r\necho interactive-run\r\nexit /b 4\r\n", "utf8");
+    } else {
+      const script = join(tempDir, "opencode");
+      writeFileSync(script, "#!/bin/sh\necho interactive-run\nexit 4\n", "utf8");
+      chmodSync(script, 0o755);
+    }
+    const run = createOpencodeRunner({
+      env: { ...process.env, PATH: tempDir, Path: tempDir },
+    });
+
+    const result = await run(["auth", "login", "zai-coding-plan"], { interactive: true });
+
+    expect(result).toEqual({ kind: "exited", code: 4, stdout: "", stderr: "" });
+  });
 });

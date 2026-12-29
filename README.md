@@ -417,34 +417,62 @@ fallback.
 
 ## Provider quick setup
 
-`status-provider init` links here for providers that need an extra step.
+`status-provider init` checks each selected provider (manual mode) or every
+provider with an OpenCode V2 integration (auto mode) with
+`opencode auth list --format json`, shows `connected`, `not connected` or
+`not applicable`, and offers to run the setup commands below for you. It links
+here only for providers that are still not set up.
+
+| Provider | V2 integration (`opencode auth login <id>`) | Method to pick | Companion plugin (`opencode plugin add`) |
+|---|---|---|---|
+| Anthropic | `anthropic` | **Claude Pro/Max (browser)** | — |
+| OpenAI | `openai` | a Codex login (**Codex browser (legacy)** or **Codex device code (legacy)**) | — |
+| Copilot | `github-copilot` | **Login with GitHub Copilot**, then GitHub.com | — |
+| Gemini CLI | `google` | the Gemini CLI method | `opencode-gemini-auth` |
+| Google Antigravity | `google` (status reads `antigravity-accounts.json`) | the Antigravity method | `opencode-antigravity-auth` |
+| Z.ai, Zhipu, NanoGPT, MiniMax (global/CN), Kimi, Synthetic, Chutes, Alibaba | first id of [API-key providers](#api-key-providers) | your API key | — |
+| Cursor | not applicable | — | `@playwo/opencode-cursor-oauth` |
+| Qwen Code | not applicable | — | `opencode-qwencode-auth` |
+| Crof, OpenCode Go | not applicable (environment variables or config) | — | — |
+
+`opencode auth login` runs in your terminal (its prompts are OpenCode's; the
+installer never reads or prints credentials). A failed login or plugin install
+is reported with its exit code; you can still write the config or cancel.
 
 ### Anthropic quick setup
 
-Connect Anthropic with **Claude Pro/Max (browser)** ([details](#anthropic-claude-promax-browser)).
-Without that connection the plugin falls back to the local Claude CLI; set
+Run `opencode auth login anthropic` and pick **Claude Pro/Max (browser)**
+([details](#anthropic-claude-promax-browser)). That method comes from this
+plugin, so OpenCode must have loaded status-provider first. Without that
+connection the plugin falls back to the local Claude CLI; set
 `anthropicBinaryPath` if `claude` is not on your `PATH`.
 
 ### Cursor quick setup
 
-Install a companion Cursor auth plugin. Usage is computed from local usage
-accounting (`cursorPlan`, `cursorIncludedApiUsd`, `cursorBillingCycleStartDay`
-in `config.json`).
+Install a companion Cursor auth plugin (`init` offers
+`opencode plugin add @playwo/opencode-cursor-oauth`). Usage is computed from
+local usage accounting (`cursorPlan`, `cursorIncludedApiUsd`,
+`cursorBillingCycleStartDay` in `config.json`). Cursor reads V1 sources only
+(not migrated to V2 connections yet).
 
 ### Qwen Code quick setup
 
-Install a companion Qwen auth plugin. Usage is estimated locally.
+Install a companion Qwen auth plugin (`init` offers
+`opencode plugin add opencode-qwencode-auth`). Usage is estimated locally.
+Qwen reads V1 sources only (not migrated to V2 connections yet).
 
 ### Google Antigravity quick setup
 
-Install `opencode-antigravity-auth` and log in with it
+Run `opencode plugin add opencode-antigravity-auth`, then
+`opencode auth login google` and pick its Antigravity method
 ([details](#gemini-and-antigravity)). `googleModels` chooses which model
 groups to show (default `["CLAUDE"]`).
 
 ### Google Gemini CLI quick setup
 
-Install `opencode-gemini-auth`, log in with its `gemini-cli` method, and set
-a project ([details](#gemini-and-antigravity)).
+Run `opencode plugin add opencode-gemini-auth`, then
+`opencode auth login google` and pick its Gemini CLI method, and set a project
+([details](#gemini-and-antigravity)).
 
 ### OpenCode Go quick setup
 
@@ -460,7 +488,7 @@ must be on your `PATH`. Otherwise commands fail with
 
 ```bash
 status-provider --help
-status-provider init
+status-provider init [--dry-run]
 status-provider show [--provider <integration-id>]
 status-provider config [--dry-run]
 status-provider update [--dry-run]
@@ -470,7 +498,7 @@ From a local clone, run `node dist/bin/status-provider.js <command>`.
 
 | Command | Flags | What it does on V2 |
 |---|---|---|
-| `init` | — | Asks scope (project or global), status UI, provider mode and display choices, shows a summary, and after you confirm runs `opencode plugin add status-provider` (global OpenCode config). Only if that succeeds does it write `status-provider/config.json`. It never edits `opencode.json`. |
+| `init` | `--dry-run` (`-n`) | Asks scope (project or global), status UI, provider mode and display choices. Then checks provider connections (`opencode auth list --format json`) and companion plugins (`opencode plugin list`) and asks which to set up ([quick setup](#provider-quick-setup)). Shows a summary with every command it will run and, after you confirm, runs `opencode plugin add status-provider` (global OpenCode config; a failure stops here and nothing is written), then `opencode plugin add <companion>` and `opencode auth login <integration>` (interactive) for your choices. Failures of those are reported with their exit code and you choose whether to still write `status-provider/config.json`. It never edits `opencode.json`. `--dry-run` runs only the two read-only checks and prints the commands and file changes without running or writing anything. Cancelling any prompt writes nothing. |
 | `show` | `--provider <integration-id>` | Lists connected OpenCode integrations and their connection labels/types, from `opencode auth list --format json`. No secrets and no usage bars. |
 | `config` | `--dry-run` (`-n`) | Interactive editor for `status-provider/config.json` with a live preview. `--dry-run` never saves. |
 | `update` | `--dry-run` (`-n`) | Runs `opencode plugin update status-provider`; `--dry-run` prints the command instead. Restart OpenCode afterwards. |

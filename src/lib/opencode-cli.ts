@@ -12,8 +12,19 @@ export type OpencodeRunResult =
   | { kind: "missing" }
   | { kind: "exited"; code: number; stdout: string; stderr: string };
 
+export interface OpencodeRunOptions {
+  /**
+   * Inherit stdin/stdout/stderr so the user can answer `opencode` prompts (for example
+   * `opencode auth login`). Nothing is captured: stdout/stderr come back empty.
+   */
+  interactive?: boolean;
+}
+
 /** Runs `opencode <args>` and captures its result; injectable for tests. */
-export type OpencodeRunner = (args: readonly string[]) => Promise<OpencodeRunResult>;
+export type OpencodeRunner = (
+  args: readonly string[],
+  options?: OpencodeRunOptions,
+) => Promise<OpencodeRunResult>;
 
 const SAFE_ARG = /^[A-Za-z0-9@/._:=-]+$/;
 
@@ -55,7 +66,7 @@ export function createOpencodeRunner(
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
 
-  return async (args) => {
+  return async (args, runOptions = {}) => {
     for (const arg of args) {
       if (!SAFE_ARG.test(arg)) throw new Error(`Unsafe opencode argument: ${arg}`);
     }
@@ -80,9 +91,12 @@ export function createOpencodeRunner(
         resolveResult(result);
       };
 
+      const stdio = runOptions.interactive
+        ? ("inherit" as const)
+        : (["ignore", "pipe", "pipe"] as ["ignore", "pipe", "pipe"]);
       const child = shell
-        ? spawn(command, { env, shell: true, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] })
-        : spawn(command, [...args], { env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+        ? spawn(command, { env, shell: true, windowsHide: true, stdio })
+        : spawn(command, [...args], { env, windowsHide: true, stdio });
       child.stdout?.setEncoding("utf8");
       child.stderr?.setEncoding("utf8");
       child.stdout?.on("data", (chunk: string) => {

@@ -12,7 +12,9 @@ import {
   OPENCODE_MISSING_MESSAGE,
   type OpencodeRunner,
 } from "./opencode-cli.js";
+import { AUTH_LIST_ARGS, parseAuthList } from "./cli-show.js";
 import { getOpencodeRuntimeDirCandidates } from "./opencode-runtime-paths.js";
+import { getProviderIntegration, PROVIDER_INTEGRATIONS, type ProviderIntegration } from "./provider-integrations.js";
 import {
   STATUS_PROVIDER_SHAPES,
   getStatusProviderDisplayLabel,
@@ -30,6 +32,11 @@ import type { StatusProviderConfig } from "./types.js";
 const STATUS_PLUGIN_SPEC = "status-provider";
 /** OpenCode V2 registers plugins globally through its own CLI instead of config edits. */
 const PLUGIN_ADD_ARGS = ["plugin", "add", STATUS_PLUGIN_SPEC] as const;
+const PLUGIN_LIST_ARGS = ["plugin", "list"] as const;
+const CONNECT_PROMPT_MESSAGE = "Connect providers now? (opencode auth login)";
+const COMPANION_PROMPT_MESSAGE = "Install companion plugins now? (opencode plugin add)";
+const FAILED_SETUP_CONTINUE_MESSAGE =
+  "Some setup commands failed. Write status-provider/config.json anyway?";
 const GITHUB_REPO_URL = "https://github.com/MrDyslexia/status-provider";
 const GITHUB_STAR_NOTE = `if this helps, stars are appreciated: ${GITHUB_REPO_URL}`;
 
@@ -53,6 +60,22 @@ export interface InitInstallerSelections {
   formatStyle: CanonicalStatusFormatStyle;
   percentDisplayMode: StatusProviderConfig["percentDisplayMode"];
   showSessionTokens: boolean;
+}
+
+/** Provider setup chosen during `init` (OpenCode V2 connections and companion plugins). */
+export interface InitProviderSetup {
+  /** Companion plugins to install with `opencode plugin add <package>`. */
+  companionPlugins: { providerId: string; package: string }[];
+  /** Integrations to connect with `opencode auth login <integration>`. */
+  logins: { integrationID: string; providerIds: string[]; hint?: string }[];
+  /** Providers already connected (and with their companion plugin installed). */
+  readyProviderIds: string[];
+}
+
+export interface InitInstallerCommand {
+  args: string[];
+  providerIds: string[];
+  hint?: string;
 }
 
 export interface InitInstallerQuickSetupNote {
@@ -79,6 +102,10 @@ export interface InitInstallerPlan {
   baseDir: string;
   /** Arguments for `opencode` that register the plugin (OpenCode V2). */
   pluginCommand: string[];
+  /** `opencode plugin add <package>` for companion plugins, run after `pluginCommand`. */
+  companionCommands: InitInstallerCommand[];
+  /** `opencode auth login <integration>` commands, run interactively after the plugins. */
+  loginCommands: InitInstallerCommand[];
   edits: PlannedConfigEdit[];
   warnings: string[];
   quickSetupNotes: InitInstallerQuickSetupNote[];
@@ -400,7 +427,10 @@ async function readExistingConfig(params: { path: string }): Promise<JsonObject>
   }
 }
 
-function buildQuickSetupNotes(selections: InitInstallerSelections): InitInstallerQuickSetupNote[] {
+function buildQuickSetupNotes(
+  selections: InitInstallerSelections,
+  readyProviderIds: readonly string[] = [],
+): InitInstallerQuickSetupNote[] {
   if (selections.providerMode !== "manual") {
     return [];
   }
@@ -413,7 +443,11 @@ function buildQuickSetupNotes(selections: InitInstallerSelections): InitInstalle
   return requestedProviders
     .map((providerId) => STATUS_PROVIDER_SHAPES.find((shape) => shape.id === providerId))
     .filter((shape): shape is (typeof STATUS_PROVIDER_SHAPES)[number] =>
-      Boolean(shape?.quickSetupAnchor && shape.autoSetup === "needs_quick_setup"),
+      Boolean(
+        shape?.quickSetupAnchor &&
+          shape.autoSetup === "needs_quick_setup" &&
+          !readyProviderIds.includes(shape.id),
+      ),
     )
     .map((shape) => ({
       providerId: shape.id,
@@ -529,6 +563,16 @@ function buildPlanSummary(plan: InitInstallerPlan): string[] {
   lines.push(
     `run: ${formatOpencodeCommand(plan.pluginCommand)} (registers the plugin in the global OpenCode config)`,
   );
+  for (const command of plan.companionCommands) {
+    lines.push(
+      `run: ${formatOpencodeCommand(command.args)} (companion plugin for ${formatProviderLabels(command.providerIds)})`,
+    );
+  }
+  for (const command of plan.loginCommands) {
+    lines.push(
+      `run: ${formatOpencodeCommand(command.args)} (connect ${formatProviderLabels(command.providerIds)}${command.hint ? `: ${command.hint}` : ""})`,
+    );
+  }
 
   for (const edit of plan.edits) {
     const mode = !edit.existed ? "create" : edit.changed ? "update" : "unchanged";
@@ -593,8 +637,13 @@ export function resolveInitInstallerBaseDir(params: {
   return findGitWorktreeRoot(cwd) ?? cwd;
 }
 
+function formatProviderLabels(providerIds: readonly string[]): string {
+  return providerIds.map((providerId) => getStatusProviderDisplayLabel(providerId)).join(", ");
+}
+
 export async function planInitInstaller(params: {
   selections: InitInstallerSelections;
+  providerSetup?: InitProviderSetup;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   homeDir?: string;
@@ -616,13 +665,23 @@ export async function planInitInstaller(params: {
   });
   const edits = [await planStatusConfigEdit({ selections, statusUiIntent, baseDir })];
 
-  const quickSetupNotes = buildQuickSetupNotes(selections);
+  const setup = params.providerSetup;
+  const quickSetupNotes = buildQuickSetupNotes(selections, setup?.readyProviderIds);
   const warnings = edits.flatMap((edit) => edit.warnings);
 
   const plan: InitInstallerPlan = {
     selections,
     baseDir,
     pluginCommand: [...PLUGIN_ADD_ARGS],
+    companionCommands: (setup?.companionPlugins ?? []).map((companion) => ({
+      args: ["plugin", "add", companion.package],
+      providerIds: [companion.providerId],
+    })),
+    loginCommands: (setup?.logins ?? []).map((login) => ({
+      args: ["auth", "login", login.integrationID],
+      providerIds: [...login.providerIds],
+      ...(login.hint ? { hint: login.hint } : {}),
+    })),
     edits,
     warnings,
     quickSetupNotes,
@@ -755,12 +814,248 @@ async function promptForSelections(
   };
 }
 
+function getSetupCandidates(selections: InitInstallerSelections): ProviderIntegration[] {
+  if (selections.providerMode === "manual") {
+    return selections.manualProviders
+      .map((providerId) => getProviderIntegration(providerId))
+      .filter((entry): entry is ProviderIntegration => Boolean(entry));
+  }
+  return PROVIDER_INTEGRATIONS.filter((entry) => entry.integrationIDs || entry.companion);
+}
+
+function toStringSelection(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+}
+
+function isPackageListed(pluginList: string, matches: readonly string[]): boolean {
+  const normalized = pluginList.replace(/\\/g, "/").toLowerCase();
+  return matches.some((match) => normalized.includes(match.toLowerCase()));
+}
+
+type ProviderSetupResult =
+  | { kind: "ok"; setup: InitProviderSetup }
+  | { kind: "cancelled" }
+  | { kind: "missing" };
+
+/**
+ * Checks provider connections (`opencode auth list`) and companion plugins
+ * (`opencode plugin list`), then asks which ones to set up. Only read-only commands run
+ * here; the chosen commands run after the final confirmation. Never reads credentials.
+ */
+async function collectProviderSetup(params: {
+  prompts: PromptAdapter;
+  run: OpencodeRunner;
+  selections: InitInstallerSelections;
+  hasAntigravityAccounts: () => Promise<boolean>;
+}): Promise<ProviderSetupResult> {
+  const { prompts, run, selections } = params;
+  const manual = selections.providerMode === "manual";
+  const candidates = getSetupCandidates(selections);
+  const label = (providerId: string) => getStatusProviderDisplayLabel(providerId);
+
+  // Connection state per provider (undefined when it could not be checked).
+  const connectedProviders = new Set<string>();
+  const loginOffers: ProviderIntegration[] = [];
+  let connectionsKnown = false;
+  if (candidates.some((entry) => entry.integrationIDs)) {
+    const result = await run(AUTH_LIST_ARGS);
+    if (result.kind === "missing") return { kind: "missing" };
+    const integrations = result.code === 0 ? parseAuthList(result.stdout) : undefined;
+    if (result.code !== 0) {
+      prompts.log.info(
+        `Could not check OpenCode connections: ${describeOpencodeFailure(AUTH_LIST_ARGS, result.code, result.stderr).join(" ")}`,
+      );
+    } else if (!integrations) {
+      prompts.log.info(
+        "Could not check OpenCode connections: `opencode auth list --format json` returned output that is not the expected JSON list.",
+      );
+    } else {
+      connectionsKnown = true;
+      const connectedIds = new Set(
+        integrations
+          .filter((integration) => integration.connections.length > 0)
+          .map((integration) => integration.id.toLowerCase()),
+      );
+      const lines = ["Provider connections (opencode auth list):"];
+      for (const entry of candidates) {
+        if (!entry.integrationIDs) {
+          if (manual) lines.push(`  ${label(entry.providerId)}: not applicable (${entry.notApplicableReason})`);
+          continue;
+        }
+        const connectedId = entry.integrationIDs.find((id) => connectedIds.has(id));
+        if (entry.requiresAntigravityAccounts) {
+          if (await params.hasAntigravityAccounts()) {
+            connectedProviders.add(entry.providerId);
+            lines.push(`  ${label(entry.providerId)}: connected (antigravity-accounts.json)`);
+          } else {
+            loginOffers.push(entry);
+            lines.push(
+              `  ${label(entry.providerId)}: not connected (${entry.integrationIDs[0]}; no Antigravity accounts in antigravity-accounts.json)`,
+            );
+          }
+          continue;
+        }
+        if (connectedId) {
+          connectedProviders.add(entry.providerId);
+          lines.push(`  ${label(entry.providerId)}: connected (${connectedId})`);
+        } else {
+          loginOffers.push(entry);
+          lines.push(`  ${label(entry.providerId)}: not connected (${entry.integrationIDs[0]})`);
+        }
+      }
+      for (const line of lines) prompts.log.info(line);
+    }
+  }
+
+  // Companion plugins.
+  const installedCompanions = new Set<string>();
+  const companionOffers: ProviderIntegration[] = [];
+  const companionCandidates = candidates.filter((entry) => entry.companion);
+  if (companionCandidates.length > 0) {
+    const result = await run(PLUGIN_LIST_ARGS);
+    if (result.kind === "missing") return { kind: "missing" };
+    const listed = result.code === 0 ? result.stdout : undefined;
+    if (listed === undefined) {
+      prompts.log.info(
+        `Could not check companion plugins: ${describeOpencodeFailure(PLUGIN_LIST_ARGS, result.code, result.stderr).join(" ")}`,
+      );
+    }
+    const lines = ["Companion plugins (opencode plugin list):"];
+    for (const entry of companionCandidates) {
+      const companion = entry.companion!;
+      if (listed !== undefined && isPackageListed(listed, companion.matches)) {
+        installedCompanions.add(entry.providerId);
+        lines.push(`  ${label(entry.providerId)}: ${companion.install} installed`);
+      } else {
+        companionOffers.push(entry);
+        lines.push(
+          `  ${label(entry.providerId)}: ${companion.install} ${listed === undefined ? "status unknown" : "not installed"}`,
+        );
+      }
+    }
+    for (const line of lines) prompts.log.info(line);
+  }
+
+  let chosenCompanions: string[] = [];
+  if (companionOffers.length > 0) {
+    const selected = await prompts.multiselect({
+      message: COMPANION_PROMPT_MESSAGE,
+      required: false,
+      options: companionOffers.map((entry) => ({
+        label: label(entry.providerId),
+        value: entry.providerId,
+        hint: formatOpencodeCommand(["plugin", "add", entry.companion!.install]),
+      })),
+    });
+    if (prompts.isCancel(selected)) return { kind: "cancelled" };
+    chosenCompanions = toStringSelection(selected);
+  }
+
+  let chosenLogins: string[] = [];
+  if (connectionsKnown && loginOffers.length > 0) {
+    const selected = await prompts.multiselect({
+      message: CONNECT_PROMPT_MESSAGE,
+      required: false,
+      options: loginOffers.map((entry) => ({
+        label: label(entry.providerId),
+        value: entry.providerId,
+        hint: `${formatOpencodeCommand(["auth", "login", entry.integrationIDs![0]!])}${entry.loginHint ? ` — ${entry.loginHint}` : ""}`,
+      })),
+    });
+    if (prompts.isCancel(selected)) return { kind: "cancelled" };
+    chosenLogins = toStringSelection(selected);
+  }
+
+  const logins: InitProviderSetup["logins"] = [];
+  for (const entry of loginOffers.filter((offer) => chosenLogins.includes(offer.providerId))) {
+    const integrationID = entry.integrationIDs![0]!;
+    const existing = logins.find((login) => login.integrationID === integrationID);
+    if (existing) {
+      existing.providerIds.push(entry.providerId);
+      if (entry.loginHint) existing.hint = existing.hint ? `${existing.hint}; ${entry.loginHint}` : entry.loginHint;
+      continue;
+    }
+    logins.push({
+      integrationID,
+      providerIds: [entry.providerId],
+      ...(entry.loginHint ? { hint: entry.loginHint } : {}),
+    });
+  }
+
+  return {
+    kind: "ok",
+    setup: {
+      companionPlugins: companionOffers
+        .filter((entry) => chosenCompanions.includes(entry.providerId))
+        .map((entry) => ({ providerId: entry.providerId, package: entry.companion!.install })),
+      logins,
+      readyProviderIds: [...connectedProviders].filter((providerId) => {
+        const entry = getProviderIntegration(providerId);
+        return !entry?.companion || installedCompanions.has(providerId);
+      }),
+    },
+  };
+}
+
+async function defaultHasAntigravityAccounts(): Promise<boolean> {
+  const { hasAntigravityAccountsConfigured } = await import("./google.js");
+  return await hasAntigravityAccountsConfigured();
+}
+
+/** Runs the companion plugin and login commands; failures are reported, never thrown. */
+async function runProviderSetupCommands(
+  plan: InitInstallerPlan,
+  run: OpencodeRunner,
+  prompts: PromptAdapter,
+): Promise<boolean> {
+  let failed = false;
+  const reportFailure = (args: readonly string[], result: Awaited<ReturnType<OpencodeRunner>>) => {
+    failed = true;
+    if (result.kind === "missing") {
+      prompts.log.error(OPENCODE_MISSING_MESSAGE);
+      return;
+    }
+    for (const line of describeOpencodeFailure(args, result.code, result.stderr)) {
+      prompts.log.error(line);
+    }
+  };
+
+  for (const command of plan.companionCommands) {
+    const result = await run(command.args);
+    if (result.kind === "exited" && result.code === 0) {
+      prompts.log.success(
+        `Installed ${command.args[command.args.length - 1]} with \`${formatOpencodeCommand(command.args)}\``,
+      );
+    } else {
+      reportFailure(command.args, result);
+    }
+  }
+
+  for (const command of plan.loginCommands) {
+    prompts.log.info(
+      `Running \`${formatOpencodeCommand(command.args)}\`${command.hint ? ` — ${command.hint}` : ""}`,
+    );
+    const result = await run(command.args, { interactive: true });
+    if (result.kind === "exited" && result.code === 0) {
+      prompts.log.success(`\`${formatOpencodeCommand(command.args)}\` finished with exit code 0.`);
+    } else {
+      reportFailure(command.args, result);
+    }
+  }
+
+  return !failed;
+}
+
 export async function runInitInstaller(params?: {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   homeDir?: string;
   prompts?: PromptAdapter;
   runOpencode?: OpencodeRunner;
+  /** Print the commands and config changes without running or writing anything. */
+  dryRun?: boolean;
+  /** Antigravity status reads its accounts file; injectable for tests. */
+  hasAntigravityAccounts?: () => Promise<boolean>;
 }): Promise<number> {
   const prompts = params?.prompts ?? ((await import("@clack/prompts")) as unknown as PromptAdapter);
 
@@ -773,15 +1068,42 @@ export async function runInitInstaller(params?: {
       return 0;
     }
 
-    const plan = await planInitInstaller({
+    const planParams = {
       selections,
       cwd: params?.cwd,
       env: params?.env,
       homeDir: params?.homeDir,
+    };
+    // Validates the selections and the existing config before any opencode command runs.
+    const basePlan = await planInitInstaller(planParams);
+
+    const run = params?.runOpencode ?? createOpencodeRunner();
+    const setup = await collectProviderSetup({
+      prompts,
+      run,
+      selections: basePlan.selections,
+      hasAntigravityAccounts: params?.hasAntigravityAccounts ?? defaultHasAntigravityAccounts,
     });
+    if (setup.kind === "missing") {
+      prompts.log.error(OPENCODE_MISSING_MESSAGE);
+      prompts.outro("Status init failed");
+      return 1;
+    }
+    if (setup.kind === "cancelled") {
+      prompts.outro("Cancelled");
+      return 0;
+    }
+
+    const plan = await planInitInstaller({ ...planParams, providerSetup: setup.setup });
 
     for (const line of plan.summaryLines) {
       prompts.log.info(line);
+    }
+
+    if (params?.dryRun) {
+      prompts.log.info("Dry run: nothing was run or written.");
+      prompts.outro("Dry run complete");
+      return 0;
     }
 
     const confirmed = await prompts.confirm({
@@ -793,7 +1115,6 @@ export async function runInitInstaller(params?: {
       return 0;
     }
 
-    const run = params?.runOpencode ?? createOpencodeRunner();
     const registration = await run(plan.pluginCommand);
     if (registration.kind === "missing") {
       prompts.log.error(OPENCODE_MISSING_MESSAGE);
@@ -814,6 +1135,18 @@ export async function runInitInstaller(params?: {
     prompts.log.success(
       `Registered ${STATUS_PLUGIN_SPEC} with \`${formatOpencodeCommand(plan.pluginCommand)}\``,
     );
+
+    const setupSucceeded = await runProviderSetupCommands(plan, run, prompts);
+    if (!setupSucceeded) {
+      const proceed = await prompts.confirm({
+        message: FAILED_SETUP_CONTINUE_MESSAGE,
+        initialValue: true,
+      });
+      if (prompts.isCancel(proceed) || !proceed) {
+        prompts.outro("Cancelled");
+        return 0;
+      }
+    }
 
     const result = await applyInitInstallerPlan(plan);
     for (const path of result.writtenPaths) {

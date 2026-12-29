@@ -23,13 +23,13 @@ interface AuthConnection {
   method?: string;
 }
 
-interface AuthIntegration {
+export interface AuthIntegration {
   id: string;
   name?: string;
   connections: AuthConnection[];
 }
 
-const AUTH_LIST_ARGS = ["auth", "list", "--format", "json"] as const;
+export const AUTH_LIST_ARGS = ["auth", "list", "--format", "json"] as const;
 
 const SHOW_USAGE = [
   "Usage:",
@@ -92,7 +92,7 @@ function optionalString(value: unknown): string | undefined {
 }
 
 /** Parses the `opencode auth list --format json` list; returns undefined for any other shape. */
-function parseAuthList(raw: string): AuthIntegration[] | undefined {
+export function parseAuthList(raw: string): AuthIntegration[] | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);

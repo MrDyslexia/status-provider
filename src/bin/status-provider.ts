@@ -8,7 +8,7 @@ import { runInitInstaller } from "../lib/init-installer.js";
 
 const USAGE = [
   "Usage:",
-  "  npx status-provider init",
+  "  npx status-provider init [--dry-run]",
   "  npx status-provider show [--provider <integration-id>]",
   "  npx status-provider config [--dry-run]",
   "  npx status-provider update [--dry-run]",
@@ -16,7 +16,11 @@ const USAGE = [
   "",
   "Commands (OpenCode V2):",
   "  init    Interactive installer: registers the plugin with",
-  "          `opencode plugin add status-provider` and writes status-provider/config.json",
+  "          `opencode plugin add status-provider`, checks provider connections",
+  "          (`opencode auth list`), offers `opencode auth login <integration>` and",
+  "          companion plugins (`opencode plugin add <package>`), then writes",
+  "          status-provider/config.json",
+  "          --dry-run print the commands and changes without running or writing",
   "  show    Print which OpenCode integrations are connected (`opencode auth list`)",
   "  config  Interactive config editor for enabled providers and display order",
   "          --dry-run preview changes without saving",
@@ -66,6 +70,9 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     const filteredRest = rest.filter((arg) => arg !== "--removed-legacy-sync");
     if (filteredRest.length === 0) {
       return await runInitInstaller();
+    }
+    if (filteredRest.length === 1 && (filteredRest[0] === "--dry-run" || filteredRest[0] === "-n")) {
+      return await runInitInstaller({ dryRun: true });
     }
   }
 

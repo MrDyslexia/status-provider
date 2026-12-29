@@ -51,6 +51,26 @@ describe("status-provider bin", () => {
     expect(commandMocks.runCliShowCommand).not.toHaveBeenCalled();
   });
 
+  it("dispatches init --dry-run as a preview run of the installer", async () => {
+    const { main } = await import("../src/bin/status-provider.js");
+
+    expect(await main(["init", "--dry-run"])).toBe(0);
+    expect(await main(["init", "-n"])).toBe(0);
+
+    expect(commandMocks.runInitInstaller.mock.calls).toEqual([[{ dryRun: true }], [{ dryRun: true }]]);
+  });
+
+  it("rejects unknown init options with usage", async () => {
+    const { main } = await import("../src/bin/status-provider.js");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const code = await main(["init", "--bogus"]);
+
+    expect(code).toBe(1);
+    expect(commandMocks.runInitInstaller).not.toHaveBeenCalled();
+    log.mockRestore();
+  });
+
   it("dispatches show to the status CLI command", async () => {
     const { main } = await import("../src/bin/status-provider.js");
 
@@ -107,6 +127,8 @@ describe("status-provider bin", () => {
     expect(help).toContain("opencode plugin add status-provider");
     expect(help).toContain("opencode plugin update status-provider");
     expect(help).toContain("opencode auth list");
+    expect(help).toContain("npx status-provider init [--dry-run]");
+    expect(help).toContain("opencode auth login");
     expect(help).not.toContain("--global|--project");
     log.mockRestore();
   });

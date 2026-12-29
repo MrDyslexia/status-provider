@@ -592,15 +592,16 @@ export async function buildStatusStatusReport(params: {
   configIssues?: LoadConfigIssue[];
   /** @deprecated compatibility only; not rendered */
   networkSettingSources?: Record<string, string>;
-  tuiDiagnostics?: {
+  /** OpenCode V2 `plugins` entries in opencode.json(c) (replaces the V1 tui.json `plugin` check). */
+  pluginDiagnostics?: {
     workspaceRoot: string;
     configRoot: string;
     configured: boolean;
-    inferredSelectedPath: string | null;
     presentPaths: string[];
     candidatePaths: string[];
     statusPluginConfigured: boolean;
     statusPluginConfigPaths: string[];
+    statusPluginEntries: string[];
   };
   enabledProviders: string[] | "auto";
   anthropicBinaryPath?: string;
@@ -662,21 +663,18 @@ export async function buildStatusStatusReport(params: {
       );
     }
   }
-  if (params.tuiDiagnostics) {
+  if (params.pluginDiagnostics) {
+    const plugins = params.pluginDiagnostics;
     toastLines.push("");
-    toastLines.push("tui:");
-    toastLines.push(`- workspace_root: ${params.tuiDiagnostics.workspaceRoot}`);
-    toastLines.push(`- config_root: ${params.tuiDiagnostics.configRoot}`);
-    toastLines.push(`- config_configured: ${params.tuiDiagnostics.configured ? "true" : "false"}`);
-    toastLines.push(
-      `- inferred_selected_config_path: ${params.tuiDiagnostics.inferredSelectedPath ?? "(none)"}`,
-    );
-    toastLines.push(`- present_config_paths: ${joinOrNone(params.tuiDiagnostics.presentPaths)}`);
-    toastLines.push(`- candidate_config_paths: ${joinOrNone(params.tuiDiagnostics.candidatePaths)}`);
-    toastLines.push(
-      `- status_plugin_configured: ${params.tuiDiagnostics.statusPluginConfigured ? "true" : "false"}`,
-    );
-    toastLines.push(`- status_plugin_paths: ${joinOrNone(params.tuiDiagnostics.statusPluginConfigPaths)}`);
+    toastLines.push("plugins:");
+    toastLines.push(`- workspace_root: ${plugins.workspaceRoot}`);
+    toastLines.push(`- config_root: ${plugins.configRoot}`);
+    toastLines.push(`- config_configured: ${plugins.configured ? "true" : "false"}`);
+    toastLines.push(`- present_config_paths: ${joinOrNone(plugins.presentPaths)}`);
+    toastLines.push(`- candidate_config_paths: ${joinOrNone(plugins.candidatePaths)}`);
+    toastLines.push(`- status_plugin_configured: ${plugins.statusPluginConfigured ? "true" : "false"}`);
+    toastLines.push(`- status_plugin_paths: ${joinOrNone(plugins.statusPluginConfigPaths)}`);
+    toastLines.push(`- status_plugin_entries: ${joinOrNone(plugins.statusPluginEntries)}`);
   }
   toastLines.push("- providers:");
   for (const p of params.providerAvailability) {
@@ -1570,6 +1568,7 @@ export async function buildStatusStatusReport(params: {
   const dbStats = await getOpenCodeDbStats();
   sections.push(
     createKvSection("storage", "storage:", [
+      { key: "storage_tables", value: "session_v2, session_message" },
       { key: "sessions_in_db", value: fmtInt(dbStats.sessionCount) },
       { key: "messages_in_db", value: fmtInt(dbStats.messageCount) },
       { key: "assistant_messages_in_db", value: fmtInt(dbStats.assistantMessageCount) },

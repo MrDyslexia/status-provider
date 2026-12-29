@@ -1,9 +1,18 @@
 import type { Plugin } from "@opencode/plugin";
 import { reportCommands, StatusProviderRpc } from "../rpc.js";
 import type { TuiSessionStatusSurfaces } from "./tui-runtime.js";
+import type { CompactStatusState } from "./tui-panel-state.js";
 import type { ContextEstimateResponse } from "./v2-context-hook.js";
 
 const noContext = (): ContextEstimateResponse => ({ available: false, system: 0, skills: 0, tools: [] });
+const noHome = (): CompactStatusState => ({ status: "disabled" });
+
+/** The home request carries no fields: it is served for this plugin instance's location. */
+function assertEmptyInput(input: unknown, message: string): void {
+  if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).length > 0) {
+    throw new Error(message);
+  }
+}
 
 function parseSessionInput(input: unknown, message: string): string {
   if (
@@ -44,6 +53,7 @@ export async function registerReportRpc(
   runReport: (input: ReportInput) => Promise<string | undefined>,
   loadStatus: (sessionID: string) => Promise<TuiSessionStatusSurfaces>,
   loadContext: (sessionID: string) => ContextEstimateResponse | Promise<ContextEstimateResponse> = noContext,
+  loadHome: () => Promise<CompactStatusState> = async () => noHome(),
 ) {
   async function assertLocation(sessionID: string): Promise<void> {
     const session = await context.session.get({ sessionID });
@@ -63,6 +73,12 @@ export async function registerReportRpc(
       const { sessionID } = input as { sessionID: string };
       await assertLocation(sessionID);
       return await loadStatus(sessionID);
+    },
+    // No session to check: the RPC is routed to the plugin instance of the caller's location.
+    async home(input) {
+      assertEmptyInput(input, "Invalid home request");
+      const compact = await loadHome();
+      return compact.text === undefined ? { status: compact.status } : { status: compact.status, text: compact.text };
     },
     async context(input) {
       const sessionID = parseSessionInput(input, "Invalid context request");

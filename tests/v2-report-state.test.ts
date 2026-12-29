@@ -36,4 +36,20 @@ describe("private report state", () => {
     expect(state.get("session-b")).toBeUndefined();
     expect(changed).toHaveBeenCalledTimes(calls);
   });
+
+  it("shows a server-pushed report and lets it supersede a pending load", async () => {
+    let resolve!: (value: string) => void;
+    const changed = vi.fn();
+    const state = createReportState(() => new Promise<string>((done) => { resolve = done; }), changed);
+    const pending = state.load("session-a", "status", "");
+    state.show("session-a", "tool report");
+    expect(state.get("session-a")).toEqual({ status: "ready", text: "tool report" });
+    resolve("stale");
+    await pending;
+    expect(state.get("session-a")).toEqual({ status: "ready", text: "tool report" });
+    expect(state.get("session-b")).toBeUndefined();
+    state.dispose();
+    state.show("session-a", "late");
+    expect(state.get("session-a")).toBeUndefined();
+  });
 });

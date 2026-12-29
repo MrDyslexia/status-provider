@@ -7,9 +7,11 @@ function isStatusApiLike(value: unknown): boolean {
 }
 
 /**
- * Detect whether an OpenCode client advertises native provider-status support.
+ * Detect whether the OpenCode host shows provider usage natively.
  *
- * This is intentionally a no-fetch duck-typing guard for slot-registration decisions.
+ * OpenCode V2 exposes provider usage limits as `client.experimental.usage.limits`
+ * (2.6.x); the V1 `experimental.providerStatus` shapes no longer exist. This is
+ * intentionally a no-fetch duck-typing guard for slot-registration decisions.
  */
 export function hasNativeProviderStatusClient(client: unknown): boolean {
   if (!isRecord(client)) return false;
@@ -17,9 +19,6 @@ export function hasNativeProviderStatusClient(client: unknown): boolean {
   const experimental = client.experimental;
   if (!isRecord(experimental)) return false;
 
-  if (isStatusApiLike(experimental.providerStatus)) return true;
-  if (isStatusApiLike(experimental.provider_status)) return true;
-
-  const provider = experimental.provider;
-  return isRecord(provider) && isStatusApiLike(provider.status);
+  const usage = experimental.usage;
+  return isRecord(usage) && isStatusApiLike(usage.limits);
 }

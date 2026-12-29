@@ -46,8 +46,10 @@ describe("V2 server report setup", () => {
     const disposeAuth = vi.fn();
     const dispose = vi.fn();
     const emit = vi.fn();
+    const loadHomeStatus = vi.fn();
     mocks.createRuntime.mockResolvedValue({
-      runReport, loadStatusSurfaces, dispose: disposeRuntime, hooks: { event, "tool.execute.after": toolAfter },
+      runReport, loadStatusSurfaces, loadHomeStatus, dispose: disposeRuntime,
+      hooks: { event, "tool.execute.after": toolAfter },
     });
     mocks.registerReport.mockResolvedValue({ dispose, events: { emit } });
     mocks.registerAuth.mockResolvedValue({ dispose: disposeAuth });
@@ -67,10 +69,13 @@ describe("V2 server report setup", () => {
           expires: Date.now() + 3_600_000,
         }),
       } },
-      tool: { hook: vi.fn(async (_name, callback) => {
-        toolHook = callback;
-        return { dispose: vi.fn() };
-      }) },
+      tool: {
+        hook: vi.fn(async (_name, callback) => {
+          toolHook = callback;
+          return { dispose: vi.fn() };
+        }),
+        transform: vi.fn(async () => ({ dispose: vi.fn() })),
+      },
       event: { subscribe: ({ signal }: { signal: AbortSignal }) => (async function* () {
         yield { type: "session.idle", location: { directory: "/project" }, data: { sessionID: "s1" } };
         await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
@@ -82,7 +87,9 @@ describe("V2 server report setup", () => {
       expect.objectContaining({ client: expect.any(Object) }),
       expect.objectContaining({ directory: "/project", notify: expect.any(Function) }),
     );
-    expect(mocks.registerReport).toHaveBeenCalledWith(context, runReport, loadStatusSurfaces, expect.any(Function));
+    expect(mocks.registerReport).toHaveBeenCalledWith(
+      context, runReport, loadStatusSurfaces, expect.any(Function), loadHomeStatus,
+    );
     const loadContext = mocks.registerReport.mock.calls.at(-1)![3] as (sessionID: string) => unknown;
     mocks.contextStore.get.mockReturnValueOnce({ available: true, system: 1, skills: 0, tools: [] });
     expect(loadContext("s1")).toEqual({ available: true, system: 1, skills: 0, tools: [] });
@@ -177,6 +184,106 @@ describe("V2 server report setup", () => {
     expect(disposeRuntime).toHaveBeenCalledOnce();
     expect(disposeReport).toHaveBeenCalledOnce();
     expect(stopHttp).toHaveBeenCalledOnce();
+  });
+
+  it("registers the status_provider_info model tool with the V1 description, args and output", async () => {
+    const emit = vi.fn();
+    const disposeTool = vi.fn(async () => {});
+    const added: any[] = [];
+    const runProviderInfoTool = vi.fn(async (_args, ctx, deliver) => {
+      ctx.metadata({ title: "Status Provider Info" });
+      await deliver(ctx.sessionID, "# Status Provider Info\nreport");
+      return "";
+    });
+    mocks.createRuntime.mockResolvedValueOnce({
+      runReport: vi.fn(), loadStatusSurfaces: vi.fn(), loadHomeStatus: vi.fn(), runProviderInfoTool,
+      dispose: vi.fn(), hooks: { event: vi.fn() },
+    });
+    mocks.registerReport.mockResolvedValueOnce({ dispose: vi.fn(), events: { emit } });
+    mocks.registerAuth.mockResolvedValueOnce({ dispose: vi.fn() });
+    mocks.registerHttp.mockResolvedValueOnce(vi.fn(async () => {}));
+    mocks.registerContextHook.mockResolvedValueOnce(vi.fn(async () => {}));
+    const transform = vi.fn(async (callback: (editor: unknown) => void) => {
+      callback({ add: (info: unknown) => added.push(info) });
+      return { dispose: disposeTool };
+    });
+    const { default: plugin } = await import("../src/server-v2.js");
+    const cleanup = await plugin.setup({
+      location: { directory: "/project", workspaceID: "w1" },
+      session: { get: vi.fn() },
+      provider: { list: vi.fn() },
+      integration: { connection: { active: vi.fn().mockResolvedValue(undefined), resolve: vi.fn() } },
+      tool: { hook: vi.fn(async () => ({ dispose: vi.fn() })), transform },
+      event: { subscribe: () => (async function* () {})() },
+    } as never);
+    expect(transform).toHaveBeenCalledOnce();
+    expect(added).toHaveLength(1);
+    const info = added[0];
+    expect(info.name).toBe("status_provider_info");
+    expect(info.description).toBe(
+      "Diagnostics for toast + TUI + pricing + local storage (includes unknown pricing report).",
+    );
+    expect(info.input).toEqual({
+      type: "object",
+      properties: {
+        refreshGoogleTokens: {
+          type: "boolean",
+          description: "If true, refresh Google Antigravity access tokens before reporting",
+        },
+        skewMs: {
+          type: "integer",
+          minimum: 0,
+          description: "Refresh tokens expiring within this window (ms). Default: 120000",
+        },
+        force: { type: "boolean", description: "If true, refresh even if cached token looks valid" },
+      },
+    });
+    const progress = vi.fn(async () => {});
+    const result = await info.execute(
+      { refreshGoogleTokens: true, skewMs: 5, force: false },
+      { sessionID: "s1", progress, signal: new AbortController().signal },
+    );
+    expect(result).toEqual({ content: "", metadata: { title: "Status Provider Info" } });
+    expect(runProviderInfoTool).toHaveBeenCalledWith(
+      { refreshGoogleTokens: true, skewMs: 5, force: false },
+      expect.objectContaining({ sessionID: "s1", metadata: expect.any(Function) }),
+      expect.any(Function),
+    );
+    expect(emit).toHaveBeenCalledWith("report", {
+      sessionID: "s1", workspaceID: "w1", title: "Status Provider Info", text: "# Status Provider Info\nreport",
+    });
+    // Invalid argument types are dropped instead of reaching the report builder.
+    await info.execute({ refreshGoogleTokens: "yes", skewMs: -1 }, { sessionID: "s1", progress });
+    expect(runProviderInfoTool).toHaveBeenLastCalledWith({}, expect.anything(), expect.any(Function));
+    expect(disposeTool).not.toHaveBeenCalled();
+    await cleanup?.();
+    expect(disposeTool).toHaveBeenCalledOnce();
+  });
+
+  it("releases the model tool if a later registration fails", async () => {
+    const disposeTool = vi.fn(async () => {});
+    const disposeRuntime = vi.fn();
+    mocks.createRuntime.mockResolvedValueOnce({
+      runReport: vi.fn(), loadStatusSurfaces: vi.fn(), loadHomeStatus: vi.fn(), runProviderInfoTool: vi.fn(),
+      dispose: disposeRuntime, hooks: { event: vi.fn() },
+    });
+    mocks.registerReport.mockResolvedValueOnce({ dispose: vi.fn(), events: { emit: vi.fn() } });
+    mocks.registerAuth.mockResolvedValueOnce({ dispose: vi.fn() });
+    mocks.registerHttp.mockResolvedValueOnce(vi.fn(async () => {}));
+    mocks.registerContextHook.mockResolvedValueOnce(vi.fn(async () => {}));
+    const { default: plugin } = await import("../src/server-v2.js");
+    await expect(plugin.setup({
+      location: { directory: "/project" },
+      session: { get: vi.fn() },
+      provider: { list: vi.fn() },
+      tool: {
+        transform: vi.fn(async () => ({ dispose: disposeTool })),
+        hook: vi.fn(async () => { throw new Error("tool hook failed"); }),
+      },
+      event: { subscribe: () => (async function* () {})() },
+    } as never)).rejects.toThrow("tool hook failed");
+    expect(disposeTool).toHaveBeenCalledOnce();
+    expect(disposeRuntime).toHaveBeenCalledOnce();
   });
 
   it("disposes the runtime if RPC registration fails", async () => {

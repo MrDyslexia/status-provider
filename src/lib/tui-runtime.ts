@@ -23,7 +23,7 @@ import { buildCompactStatusStatusLine } from "./tui-compact-format.js";
 import { hasNativeProviderStatusClient } from "./tui-native-provider-status.js";
 import { buildSidebarStatusPanelLines } from "./tui-sidebar-format.js";
 import { formatStatusRows } from "./format.js";
-import { inspectTuiConfig } from "./tui-config-diagnostics.js";
+import { inspectPluginConfig } from "./plugin-config-diagnostics.js";
 import { buildStatusStatusReport } from "./status-status.js";
 
 const COMPACT_UNAVAILABLE_TEXT = "Status unavailable";
@@ -240,8 +240,14 @@ async function collectTuiStatusRenderData(params: {
   return { result, formatStyle };
 }
 
+/**
+ * Resolve which TUI surfaces to register from the status-provider config.
+ * `nativeClient` is the host client probed for native usage status (V2 passes its
+ * `context.client`; V1 used `api.client`).
+ */
 export async function resolveTuiSurfaceRegistration(
   api: TuiPluginApi,
+  nativeClient: unknown = api.client,
 ): Promise<TuiSurfaceRegistration> {
   const statusClient = createTuiStatusClient(api);
   const runtime = await resolveStatusRuntimeContext({
@@ -249,7 +255,7 @@ export async function resolveTuiSurfaceRegistration(
     roots: getTuiRuntimeRootHints(api),
   });
   const compact = runtime.config.tuiCompactStatus;
-  const hasNativeProviderStatus = hasNativeProviderStatusClient(api.client);
+  const hasNativeProviderStatus = hasNativeProviderStatusClient(nativeClient);
   const suppressedByNativeProviderStatus =
     compact.suppressWhenNativeProviderStatus && hasNativeProviderStatus;
   const compactEnabled =
@@ -375,6 +381,16 @@ export async function loadTuiHomeCompactStatus(params: {
     roots: getTuiRuntimeRootHints(params.api),
   });
 
+  return buildHomeCompactStatus(runtime);
+}
+
+/**
+ * Build the home compact line (all providers, no session) from a resolved runtime.
+ * Shared by the V1 TUI loader and the V2 server runtime (`home` RPC).
+ */
+export async function buildHomeCompactStatus(
+  runtime: StatusRuntimeContext,
+): Promise<CompactStatusState> {
   if (
     !runtime.config.enabled ||
     !runtime.config.tuiCompactStatus.enabled ||
@@ -504,10 +520,10 @@ export async function loadTuiProviderInfoReport(params: {
     formatStyle: SINGLE_WINDOW_PER_PROVIDER_FORMAT_STYLE,
     providers: liveProviders,
   });
-  const tuiDiagnostics = await inspectTuiConfig({ roots: runtime.roots });
+  const pluginDiagnostics = await inspectPluginConfig({ roots: runtime.roots });
 
   return await buildStatusStatusReport({
-    tuiDiagnostics,
+    pluginDiagnostics,
     configSource: runtime.configMeta.source,
     configPaths: runtime.configMeta.paths,
     globalConfigPaths: runtime.configMeta.globalConfigPaths,

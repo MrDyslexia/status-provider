@@ -23,7 +23,7 @@ import {
 } from "./lib/status-stats.js";
 import { formatStatusStatsReport } from "./lib/status-stats-format.js";
 import { buildStatusStatusReport, type SessionTokenError } from "./lib/status-status.js";
-import { inspectTuiConfig } from "./lib/tui-config-diagnostics.js";
+import { inspectPluginConfig } from "./lib/plugin-config-diagnostics.js";
 import {
   getPricingSnapshotMeta,
   getPricingSnapshotSource,
@@ -94,10 +94,12 @@ import {
 import { createCustomFetch, type AuthState } from "./lib/anthropic-custom-fetch.js";
 import { startIntro } from "./lib/anthropic-introspection.js";
 import {
+  buildHomeCompactStatus,
   buildSessionStatusSurfaces,
   shouldIncludeSessionMetaForSurfaces,
   type TuiSessionStatusSurfaces,
 } from "./lib/tui-runtime.js";
+import type { CompactStatusState } from "./lib/tui-panel-state.js";
 
 // =============================================================================
 // Types
@@ -1447,10 +1449,10 @@ export const createStatusProviderRuntime = async (
       ? await refreshGoogleTokensForAllAccounts({ skewMs: params.skewMs, force: params.force })
       : null;
 
-    const tuiDiagnostics = await inspectTuiConfig({ roots: runtime.roots });
+    const pluginDiagnostics = await inspectPluginConfig({ roots: runtime.roots });
 
     return await buildStatusStatusReport({
-      tuiDiagnostics,
+      pluginDiagnostics,
       configSource: runtime.configMeta.source,
       configPaths: runtime.configMeta.paths,
       globalConfigPaths: runtime.configMeta.globalConfigPaths,
@@ -2181,6 +2183,12 @@ export const createStatusProviderRuntime = async (
     return buildSessionStatusSurfaces(runtime);
   }
 
+  /** Build the home compact line (no session); the V2 TUI reads it over the `home` RPC. */
+  async function loadHomeStatus(): Promise<CompactStatusState> {
+    if (disposed) throw new Error("Status Provider runtime is disposed");
+    return buildHomeCompactStatus(await resolvePluginRuntimeContext());
+  }
+
   function dispose(): void {
     disposed = true;
     for (const sessionID of deferredStatusRefreshes.keys()) {
@@ -2188,10 +2196,14 @@ export const createStatusProviderRuntime = async (
     }
   }
 
-  /** Execute the V1 `status_provider_info` tool (registered only by the V1 entrypoint). */
+  /**
+   * Execute the `status_provider_info` tool. The report goes to the user, not the model:
+   * V1 injects it as an ignored message; V2 passes `deliver` (private report panel).
+   */
   async function runProviderInfoTool(
     args: { refreshGoogleTokens?: boolean; skewMs?: number; force?: boolean },
     context: { sessionID: string; metadata(input: { title?: string }): void },
+    deliver?: (sessionID: string, text: string) => Promise<void>,
   ): Promise<string> {
     const out = await buildProviderInfoReport({
       refreshGoogleTokens: args.refreshGoogleTokens,
@@ -2202,11 +2214,19 @@ export const createStatusProviderRuntime = async (
     });
     if (!out) return "";
     context.metadata({ title: "Status Provider Info" });
-    await injectRawOutput(context.sessionID, out);
-    return ""; // Empty return - output already injected with noReply
+    if (deliver) {
+      try {
+        await deliver(context.sessionID, sanitizeDisplayText(out));
+      } catch {
+        // Like V1 injection failures: the tool still completes with its empty output.
+      }
+    } else {
+      await injectRawOutput(context.sessionID, out);
+    }
+    return ""; // Empty return - output already delivered to the user
   }
 
-  return { hooks, runReport, loadStatusSurfaces, runProviderInfoTool, dispose };
+  return { hooks, runReport, loadStatusSurfaces, loadHomeStatus, runProviderInfoTool, dispose };
 };
 
 /**

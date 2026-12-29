@@ -670,7 +670,7 @@ describe("tui runtime helpers", () => {
       },
       client: {
         experimental: {
-          providerStatus: {},
+          usage: { limits: () => undefined },
         },
       },
     } as any);
@@ -717,7 +717,7 @@ describe("tui runtime helpers", () => {
       },
       client: {
         experimental: {
-          providerStatus: {},
+          usage: { limits: () => undefined },
         },
       },
     } as any);

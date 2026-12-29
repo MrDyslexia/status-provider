@@ -13,6 +13,7 @@ import { createV2GeminiCliStatusSource } from "./lib/v2-google-status-auth.js";
 import { setOpenAIStatusSource } from "./lib/openai.js";
 import { createV2OpenAIStatusSource } from "./lib/v2-openai-status-auth.js";
 import { createContextEstimateStore, registerContextEstimateHook } from "./lib/v2-context-hook.js";
+import { registerProviderInfoTool } from "./lib/v2-provider-info-tool.js";
 
 /** V2 report server; not exported as the package entrypoint until migration is complete. */
 export default Plugin.define({
@@ -27,6 +28,8 @@ export default Plugin.define({
     let restoreGeminiSource: (() => void) | undefined;
     let restoreOpenAISource: (() => void) | undefined;
     let stopContextHook: (() => Promise<void>) | undefined;
+    let infoTool: { dispose: () => Promise<void> } | undefined;
+    let toolHook: { dispose: () => Promise<void> } | undefined;
     // Server half of the "Contexto de sesión" panel: per-session request estimates served over RPC.
     const contextEstimates = createContextEstimateStore();
     const runtime = await createStatusProviderRuntime(
@@ -54,16 +57,27 @@ export default Plugin.define({
       restoreOpenAISource = setOpenAIStatusSource(createV2OpenAIStatusSource(context));
       registration = await registerReportRpc(
         context, runtime.runReport, runtime.loadStatusSurfaces, (sessionID) => contextEstimates.get(sessionID),
+        runtime.loadHomeStatus,
       );
       authRegistration = await registerAnthropicBrowserAuth(context);
       stopHttp = await registerAnthropicHttpHooks(context);
       stopContextHook = await registerContextEstimateHook(context, contextEstimates);
+      // V1 `status_provider_info` model tool; its report goes to the TUI report panel, not the model.
+      infoTool = await registerProviderInfoTool(context, runtime.runProviderInfoTool, async (sessionID, text) => {
+        if (!registration) throw new Error("Status Provider RPC is not ready");
+        await registration.events.emit("report", {
+          sessionID,
+          ...(context.location.workspaceID === undefined ? {} : { workspaceID: context.location.workspaceID }),
+          title: "Status Provider Info",
+          text,
+        });
+      });
       stopEvents = subscribeOpenCodeStatusEvents(
         context,
         (event) => runtime.hooks.event({ event }),
         () => console.error("[status-provider] Event subscription failed"),
       );
-      const toolHook = await context.tool.hook("execute.after", async (event) => {
+      toolHook = await context.tool.hook("execute.after", async (event) => {
         if (event.tool !== "question") return;
         const metadata = event.status === "completed"
           ? { status: "completed", ...event.result.metadata }
@@ -81,7 +95,8 @@ export default Plugin.define({
       return async () => {
         stopEvents?.();
         runtime.dispose();
-        await toolHook.dispose();
+        await toolHook?.dispose();
+        await infoTool?.dispose();
         await stopContextHook?.();
         await stopHttp?.();
         await authRegistration?.dispose();
@@ -93,6 +108,8 @@ export default Plugin.define({
     } catch (error) {
       stopEvents?.();
       runtime.dispose();
+      await toolHook?.dispose();
+      await infoTool?.dispose();
       await stopContextHook?.();
       await stopHttp?.();
       await authRegistration?.dispose();

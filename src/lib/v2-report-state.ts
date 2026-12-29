@@ -35,6 +35,13 @@ export function createReportState(
       }
       changed();
     },
+    /** Show a report pushed by the server (e.g. the `status_provider_info` tool); supersedes a pending load. */
+    show(sessionID: string, text: string): void {
+      if (disposed) return;
+      revisions.set(sessionID, (revisions.get(sessionID) ?? 0) + 1);
+      reports.set(sessionID, { status: "ready", text });
+      changed();
+    },
     dispose(): void {
       disposed = true;
       reports.clear();

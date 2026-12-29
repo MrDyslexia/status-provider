@@ -1,10 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   createStatusSurfaceState,
+  getHomeCompactText,
   getStatusCompactText,
   getStatusSidebarLines,
+  getStatusSidebarView,
+  parseCompactStatus,
   parseStatusSurfaces,
 } from "../src/lib/v2-status-state.js";
+import { SESSION_TOKEN_SECTION_HEADING } from "../src/lib/session-tokens-format.js";
 
 const result = (text: string) => ({
   sidebar: { status: "ready" as const, lines: [text] },
@@ -78,6 +82,53 @@ describe("V2 status surface state", () => {
     ]) {
       expect(() => parseStatusSurfaces(invalid)).toThrow("Invalid status response");
     }
+  });
+
+  it("builds the V1 sidebar layout: bold Status header, right-aligned timer, per-line tones, blank lines kept", () => {
+    const surfaces = {
+      sidebar: { status: "ready" as const, lines: ["Claude 5h  ████  75%", "", SESSION_TOKEN_SECTION_HEADING, "45 in  4 out"] },
+      compact: { status: "disabled" as const },
+      showSessionTimer: true,
+    };
+    expect(getStatusSidebarView(surfaces, undefined, "12m 03s")).toEqual({
+      visible: true,
+      title: "Status",
+      timer: "12m 03s",
+      lines: [
+        { text: "Claude 5h  ████  75%", tone: "muted" },
+        { text: " ", tone: "muted" },
+        { text: SESSION_TOKEN_SECTION_HEADING, tone: "text" },
+        { text: "45 in  4 out", tone: "muted" },
+      ],
+    });
+    expect(getStatusSidebarView(surfaces, undefined, "").timer).toBe("");
+    expect(getStatusSidebarView({ ...surfaces, sidebar: { status: "disabled", lines: [] } }, undefined, "").visible).toBe(false);
+    expect(getStatusSidebarView(undefined, "boom", "")).toEqual({
+      visible: true, title: "Status", timer: "", lines: [{ text: "Error: boom", tone: "muted" }],
+    });
+    expect(getStatusSidebarView(undefined, undefined, "").lines).toEqual([{ text: "Loading…", tone: "muted" }]);
+  });
+
+  it("validates the home RPC output and renders the home line with load errors", () => {
+    expect(parseCompactStatus({ status: "ready", text: "Claude 75%" })).toEqual({ status: "ready", text: "Claude 75%" });
+    expect(parseCompactStatus({ status: "disabled" })).toEqual({ status: "disabled" });
+    for (const invalid of [null, [], { status: "ready" }, { status: "bogus" }, { status: "loading", text: 1 }]) {
+      expect(() => parseCompactStatus(invalid)).toThrow("Invalid home status response");
+    }
+    expect(getHomeCompactText({ status: "ready", text: "Claude 75%" }, undefined)).toBe("Claude 75%");
+    expect(getHomeCompactText(undefined, undefined)).toBe("Status loading…");
+    expect(getHomeCompactText(undefined, "rpc down")).toBe("Error: rpc down");
+    expect(getHomeCompactText({ status: "disabled" }, "rpc down")).toBe("");
+  });
+
+  it("holds any surface shape (home line) with the same stale/error rules", async () => {
+    const state = createStatusSurfaceState(
+      async () => ({ status: "ready" as const, text: "home" }),
+      vi.fn(),
+    );
+    await state.refresh("home");
+    expect(state.get("home")).toEqual({ status: "ready", text: "home" });
+    state.dispose();
   });
 
   it("records RPC failure objects that are not Error instances", async () => {

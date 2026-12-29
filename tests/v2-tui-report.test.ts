@@ -1,4 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
+
+// Every surface registered (compact lines on); config gating is covered in v2-tui-surfaces.test.ts.
+vi.mock("../src/lib/v2-tui-registration.js", () => ({
+  resolveV2SurfaceRegistration: async () => ({
+    sidebar: { enabled: true },
+    compact: {
+      enabled: true, homeBottom: true, sessionPrompt: true,
+      hasNativeProviderStatus: false, suppressedByNativeProviderStatus: false,
+    },
+  }),
+}));
+
 import plugin from "../src/tui-v2.js";
 
 describe("V2 private report panel", () => {
@@ -62,7 +74,8 @@ describe("V2 private report panel", () => {
     const show = vi.fn();
     const context = {
       location,
-      client: { rpc: () => ({ events: { on: (_name: string, fn: typeof listener) => {
+      client: { rpc: () => ({ events: { on: (name: string, fn: typeof listener) => {
+        if (name !== "toast") return vi.fn();
         listener = fn;
         return stop;
       } } }) },

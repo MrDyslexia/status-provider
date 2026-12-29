@@ -1,6 +1,7 @@
 import type { TuiSessionStatusSurfaces } from "./tui-runtime.js";
-import { getCompactStatusText, getSidebarPanelLines } from "./tui-panel-state.js";
+import { getCompactStatusText, getSidebarPanelLines, type CompactStatusState } from "./tui-panel-state.js";
 import { sanitizeSingleLineDisplayText } from "./display-sanitize.js";
+import { getSidebarBodyLineTone } from "./tui-line-style.js";
 
 const MAX_ERROR_LENGTH = 120;
 const SURFACE_STATUSES = ["loading", "disabled", "ready"];
@@ -38,6 +39,45 @@ export function parseStatusSurfaces(value: unknown): TuiSessionStatusSurfaces {
   };
 }
 
+/** Validate a `home` RPC response (compact line state) before it reaches the UI. */
+export function parseCompactStatus(value: unknown): CompactStatusState {
+  const invalid = () => new Error("Invalid home status response");
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw invalid();
+  const { status, text } = value as Record<string, unknown>;
+  if (!SURFACE_STATUSES.includes(String(status))) throw invalid();
+  if (text !== undefined && typeof text !== "string") throw invalid();
+  if (status === "ready" && typeof text !== "string") throw invalid();
+  return (text === undefined ? { status } : { status, text }) as CompactStatusState;
+}
+
+/** Home compact text: shows the load error unless the line is known to be disabled. */
+export function getHomeCompactText(value: CompactStatusState | undefined, error: string | undefined): string {
+  if (error && value?.status !== "disabled") return `Error: ${error}`;
+  return getCompactStatusText(value ?? { status: "loading" });
+}
+
+export type StatusSidebarView = {
+  visible: boolean;
+  title: string;
+  /** Session stopwatch, right-aligned in the header row; empty when off. */
+  timer: string;
+  lines: Array<{ text: string; tone: "text" | "muted" }>;
+};
+
+/** V1 sidebar layout (tui.tsx): bold "Status" header, timer on the right, toned body lines, blank lines kept. */
+export function getStatusSidebarView(
+  value: TuiSessionStatusSurfaces | undefined,
+  error: string | undefined,
+  timer: string,
+): StatusSidebarView {
+  return {
+    visible: value?.sidebar.status !== "disabled",
+    title: "Status",
+    timer,
+    lines: getStatusSidebarLines(value, error).map((line) => ({ text: line || " ", tone: getSidebarBodyLineTone(line) })),
+  };
+}
+
 /** Sidebar lines: a short error line wins over stale or missing surfaces. */
 export function getStatusSidebarLines(value: TuiSessionStatusSurfaces | undefined, error: string | undefined): string[] {
   if (error) return [`Error: ${error}`];
@@ -50,12 +90,12 @@ export function getStatusCompactText(value: TuiSessionStatusSurfaces | undefined
   return getCompactStatusText(value?.compact ?? { status: "loading" });
 }
 
-/** Hold the latest per-session status surfaces without applying stale results. */
-export function createStatusSurfaceState(
-  load: (sessionID: string) => Promise<TuiSessionStatusSurfaces>,
+/** Hold the latest per-key status surfaces (sessions, or the home line) without applying stale results. */
+export function createStatusSurfaceState<Value = TuiSessionStatusSurfaces>(
+  load: (sessionID: string) => Promise<Value>,
   changed: () => void,
 ) {
-  const values = new Map<string, TuiSessionStatusSurfaces>();
+  const values = new Map<string, Value>();
   const errors = new Map<string, string>();
   const revisions = new Map<string, number>();
   let disposed = false;

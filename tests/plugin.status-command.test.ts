@@ -206,7 +206,10 @@ describe("/status command behavior", () => {
         connection: { active: vi.fn().mockResolvedValue(undefined), resolve: vi.fn() },
       },
       event: { subscribe: async function* () {} },
-      tool: { hook: vi.fn().mockResolvedValue({ dispose: vi.fn() }) },
+      tool: {
+        hook: vi.fn().mockResolvedValue({ dispose: vi.fn() }),
+        transform: vi.fn().mockResolvedValue({ dispose: vi.fn() }),
+      },
       rpc: {
         register: vi.fn(async (_definition, handlers) => {
           report = handlers.report;
@@ -246,7 +249,10 @@ describe("/status command behavior", () => {
         connection: { active: vi.fn().mockResolvedValue(undefined), resolve: vi.fn() },
       },
       event: { subscribe: async function* () {} },
-      tool: { hook: vi.fn().mockResolvedValue({ dispose: vi.fn() }) },
+      tool: {
+        hook: vi.fn().mockResolvedValue({ dispose: vi.fn() }),
+        transform: vi.fn().mockResolvedValue({ dispose: vi.fn() }),
+      },
       rpc: { register: vi.fn(async (_definition, handlers) => {
         report = handlers.report;
         return { dispose: vi.fn(), events: { emit: vi.fn() } };

@@ -2,18 +2,20 @@
 import { Plugin } from "@opencode/plugin/tui";
 import { Show, createEffect, createSignal } from "solid-js";
 import { RGBA } from "@opentui/core";
-import type { TuiPluginApi } from "@opencode-ai/plugin/tui";
 import { createReportState } from "./lib/v2-report-state.js";
 import {
   createStatusSurfaceState,
+  getHomeCompactText,
   getStatusCompactText,
-  getStatusSidebarLines,
+  getStatusSidebarView,
+  parseCompactStatus,
   parseStatusSurfaces,
 } from "./lib/v2-status-state.js";
 import { createV2TuiReadAdapter, getV2SessionTimer } from "./lib/v2-tui-adapter.js";
-import { loadTuiHomeCompactStatus } from "./lib/tui-runtime.js";
-import { getCompactStatusText } from "./lib/tui-panel-state.js";
+import type { TuiSurfaceRegistration } from "./lib/tui-runtime.js";
 import type { CompactStatusState } from "./lib/tui-panel-state.js";
+import { resolveV2SurfaceRegistration } from "./lib/v2-tui-registration.js";
+import { HOME_STATUS_KEY, createStatusRefreshController, routeStatusRefreshEvent } from "./lib/v2-status-refresh.js";
 import { reportCommands, StatusProviderRpc } from "./rpc.js";
 import { formatContextTotal, getContextPanelHeader, mixColor, renderContextPanel, type ContextView } from "./lib/context-panel-format.js";
 import { createContextPanelStore, createRefreshScheduler } from "./lib/context-panel-state.js";
@@ -24,54 +26,64 @@ const panelName = "status-provider.report";
 
 export default Plugin.define({
   id: "status-provider",
-  setup(context) {
+  async setup(context) {
     const rpc = context.client.rpc(StatusProviderRpc);
+    // Surfaces are decided once at setup from the status-provider config, as V1 did; if the
+    // config cannot be read, V1 registered the sidebar only.
+    let surfaces: TuiSurfaceRegistration | undefined;
+    try {
+      surfaces = await resolveV2SurfaceRegistration(context);
+    } catch {
+      surfaces = undefined;
+    }
+    const showSidebar = surfaces ? surfaces.sidebar.enabled : true;
+    const showPrompt = surfaces?.compact.sessionPrompt ?? false;
+    const showHome = surfaces?.compact.homeBottom ?? false;
     const [revision, setRevision] = createSignal(0);
     const [now, setNow] = createSignal(Date.now());
-    const [home, setHome] = createSignal<CompactStatusState>({ status: "loading" });
-    let homeRevision = 0;
-    let alive = true;
+    const changed = () => setRevision((value) => value + 1);
     let homeStarted = false;
-    const refreshHome = async () => {
-      const current = ++homeRevision;
-      try {
-        const location = context.location ?? context.data.location.default();
-        await context.data.location.provider.sync(location);
-        const api = createV2TuiReadAdapter(context);
-        const value = await loadTuiHomeCompactStatus({ api: api as unknown as TuiPluginApi });
-        if (alive && current === homeRevision) setHome(value);
-      } catch {
-        // Keep the previous status until the next refresh.
-      }
-    };
-    const requested = new Set<string>();
     // Surfaces are computed by the server, which can read the V2 integration connection
     // (auth.json alone does not hold V2 credentials).
     const status = createStatusSurfaceState(async (sessionID) => parseStatusSurfaces(
       await rpc.status({ sessionID }, { location: context.location ?? context.data.location.default() }),
-    ), () => setRevision((value) => value + 1));
-    const ensureStatus = (sessionID: string) => {
-      if (requested.has(sessionID)) return;
-      requested.add(sessionID);
-      void status.refresh(sessionID);
+    ), changed);
+    const home = createStatusSurfaceState<CompactStatusState>(async () => parseCompactStatus(
+      await rpc.home({}, { location: context.location ?? context.data.location.default() }),
+    ), changed);
+    const load = (key: string) => {
+      if (key === HOME_STATUS_KEY) {
+        if (showHome) void home.refresh(HOME_STATUS_KEY);
+      } else if (showSidebar || showPrompt) void status.refresh(key);
     };
+    // Mount retries, session re-selection and debounced event refreshes (V1 tui.tsx parity).
+    const refresh = createStatusRefreshController(load);
+    const tone = (value: "text" | "muted") => value === "text" ? context.theme?.text?.base : context.theme?.text?.muted;
     function Sidebar(props: { sessionID: string }) {
-      createEffect(() => ensureStatus(props.sessionID));
-      return <Show when={(() => { revision(); return status.get(props.sessionID)?.sidebar.status !== "disabled"; })()}>
-        <text>{(() => {
-          revision();
-          const timer = status.get(props.sessionID)?.showSessionTimer
-            ? getV2SessionTimer(createV2TuiReadAdapter(context), props.sessionID, now()) : "";
-          return timer ? `Status  ${timer}` : "Status";
-        })()}</text>
-        <text>{(() => {
-          revision();
-          return getStatusSidebarLines(status.get(props.sessionID), status.error(props.sessionID)).join("\n");
-        })()}</text>
+      createEffect(() => refresh.show(props.sessionID));
+      const view = () => {
+        revision();
+        const surfaces = status.get(props.sessionID);
+        const timer = surfaces?.showSessionTimer
+          ? getV2SessionTimer(createV2TuiReadAdapter(context), props.sessionID, now()) : "";
+        return getStatusSidebarView(surfaces, status.error(props.sessionID), timer);
+      };
+      return <Show when={view().visible}>
+        <box gap={0}>
+          <box flexDirection="row" justifyContent="space-between">
+            <text fg={tone("text")}><b>{view().title}</b></text>
+            <Show when={view().timer !== ""}>
+              <text fg={tone("muted")} wrapMode="none">{view().timer}</text>
+            </Show>
+          </box>
+          <box gap={0}>
+            {view().lines.map((line) => <text fg={tone(line.tone)} wrapMode="none">{line.text}</text>)}
+          </box>
+        </box>
       </Show>;
     }
     function Compact(props: { sessionID: string }) {
-      createEffect(() => ensureStatus(props.sessionID));
+      createEffect(() => refresh.show(props.sessionID));
       return <text>{(() => {
         revision();
         const surfaces = status.get(props.sessionID);
@@ -81,10 +93,12 @@ export default Plugin.define({
         return timer && text ? `${timer} · ${text}` : timer || text;
       })()}</text>;
     }
-    const unregisterSidebar = context.ui.slot({
-      append: "sidebar.content",
-      render: (input) => <Sidebar sessionID={input.sessionID} />,
-    });
+    const unregisterSidebar = showSidebar
+      ? context.ui.slot({
+        append: "sidebar.content",
+        render: (input) => <Sidebar sessionID={input.sessionID} />,
+      })
+      : undefined;
     // "Contexto de sesión": local models only; logic lives in the pure context-* modules.
     const locationRef = () => context.location ?? context.data.location.default();
     const contextPanels = createContextPanelStore<ContextPanelData>((sessionID) => loadContextPanel({
@@ -182,35 +196,39 @@ export default Plugin.define({
       if (kind === "complete") contextRefresh.now(route.sessionID);
       else contextRefresh.request(route.sessionID);
     });
-    const unregisterCompact = context.ui.slot({
-      append: "prompt.footer.status",
-      render: (input) => <Show when={input.sessionID}>{(sessionID: () => string) => <Compact sessionID={sessionID()} />}</Show>,
-    });
-    const unregisterHome = context.ui.slot({
-      append: "home.footer.status",
-      render: () => {
-        createEffect(() => {
-          if (!homeStarted) {
-            homeStarted = true;
-            void refreshHome();
-          }
-        });
-        return <text>{getCompactStatusText(home())}</text>;
-      },
-    });
+    const unregisterCompact = showPrompt
+      ? context.ui.slot({
+        append: "prompt.footer.status",
+        render: (input) => <Show when={input.sessionID}>{(sessionID: () => string) => <Compact sessionID={sessionID()} />}</Show>,
+      })
+      : undefined;
+    const unregisterHome = showHome
+      ? context.ui.slot({
+        append: "home.footer.status",
+        render: () => {
+          createEffect(() => {
+            if (!homeStarted) {
+              homeStarted = true;
+              load(HOME_STATUS_KEY);
+            }
+          });
+          return <text>{(() => {
+            revision();
+            return getHomeCompactText(home.get(HOME_STATUS_KEY), home.error(HOME_STATUS_KEY));
+          })()}</text>;
+        },
+      })
+      : undefined;
     const refreshCurrent = () => {
       const route = context.ui.router.current();
-      if (route.type === "session") void status.refresh(route.sessionID);
-      else if (route.type === "home") void refreshHome();
+      if (route.type === "session") load(route.sessionID);
+      else if (route.type === "home") load(HOME_STATUS_KEY);
     };
     const stopStatusEvents = context.data.listen(({ details }) => {
-      const route = context.ui.router.current();
-      if (route.type !== "session" || !details.location) return;
-      const location = context.location ?? context.data.location.default();
-      if (details.location.directory !== location.directory) return;
-      if (!["session.idle", "session.compaction.ended", "session.model.selected", "provider.updated", "integration.updated"].includes(details.type)) return;
-      if ("sessionID" in details.data && details.data.sessionID !== route.sessionID) return;
-      refreshCurrent();
+      const target = routeStatusRefreshEvent(
+        details, context.ui.router.current(), (context.location ?? context.data.location.default()).directory,
+      );
+      if (target) refresh.event(target);
     });
     const timer = setInterval(refreshCurrent, 60_000);
     timer.unref?.();
@@ -246,6 +264,20 @@ export default Plugin.define({
         variant: data.variant as "info" | "success" | "warning" | "error",
         ...(typeof data.duration === "number" ? { duration: data.duration } : {}),
       });
+    });
+    // `status_provider_info` tool output: private panel of that session (V1 showed it in the transcript).
+    const unsubscribeReport = rpc.events.on("report", (event) => {
+      const location = context.location ?? context.data.location.default();
+      const data = event.data;
+      if (
+        event.location.directory !== location.directory ||
+        data.workspaceID !== location.workspaceID ||
+        typeof data.sessionID !== "string" ||
+        typeof data.text !== "string"
+      ) return;
+      reports.show(data.sessionID, data.text);
+      const route = context.ui.router.current();
+      if (route.type === "session" && route.sessionID === data.sessionID) context.ui.panel.open(panelName);
     });
     const unregister = context.ui.slot({
       append: "session.panel",
@@ -307,19 +339,21 @@ export default Plugin.define({
     }));
     return () => {
       unregister();
-      unregisterSidebar();
+      unregisterSidebar?.();
       unregisterContext();
       stopContextEvents();
       contextRefresh.dispose();
       contextPanels.dispose();
-      unregisterCompact();
-      unregisterHome();
+      unregisterCompact?.();
+      unregisterHome?.();
       stopStatusEvents();
+      refresh.dispose();
       clearInterval(timer);
       clearInterval(clock);
-      alive = false;
       status.dispose();
+      home.dispose();
       unsubscribeToast();
+      unsubscribeReport();
       reports.dispose();
     };
   },

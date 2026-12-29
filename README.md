@@ -53,10 +53,12 @@ configured and shows it inside OpenCode:
 
 | Surface | What you get |
 |---|---|
-| **Sidebar status panel** | Always-visible quota rows for the current session. |
+| **Sidebar status panel** | Always-visible quota rows for the current session (`tuiSidebarPanel.enabled`, on by default). |
+| **Prompt and home lines** | Opt-in one-line status beside the prompt and on the home screen (`tuiCompactStatus`, off by default). |
 | **Session context panel** | For local models only: how much of the context window the session uses, split by category or by tool. |
 | **Toasts** | A status popup after the session goes idle, after compaction, or after a `question` tool call. |
 | **Private report panel** | `/status-provider`, `/tokens_*` and other reports, shown in a TUI panel. Reports are **never sent to the model**. |
+| **Model tool** | `status_provider_info`: the model can request diagnostics; the report opens in the private panel and the tool returns an empty result to the model. |
 | **CLI** | `status-provider init`, `show`, `config`, `update` from your terminal. |
 
 Status is computed **locally and deterministically** from data OpenCode and
@@ -151,15 +153,31 @@ opencode --standalone
 
 ### Sidebar and prompt line
 
-- **Sidebar:** a `Status` heading (with a session timer when
-  `showSessionTimer` is on) and one row per provider. The server computes the
-  rows and sends them to the TUI over the plugin's private RPC. If loading
-  fails, the panel shows `Error: <message>` instead of hiding the problem.
-- **Prompt line:** a compact one-line status, only when
-  `tuiCompactStatus.enabled` is `true` (off by default).
-- **Refresh:** when the session goes idle, after compaction, when you switch
-  model, when a provider or integration changes (for example after logging
-  in), and every 60 seconds.
+- **Sidebar:** a bold `Status` heading (with the session timer right-aligned
+  when `showSessionTimer` is on) and one row per provider; the session-token
+  heading uses the normal text colour, the other rows the muted one, and rows
+  never wrap. The server computes the rows and sends them to the TUI over the
+  plugin's private RPC. If loading fails, the panel shows `Error: <message>`
+  instead of hiding the problem. Hidden when `tuiSidebarPanel.enabled` is
+  `false`.
+- **Prompt line / home line:** a compact one-line status, only when
+  `tuiCompactStatus.enabled` is `true` (off by default); `sessionPrompt` and
+  `homeBottom` pick the prompt line and the home screen line. Both are
+  computed by the server (the home line over the `home` RPC), so V2 logins
+  are visible there too. When OpenCode itself shows usage limits
+  (`client.experimental.usage.limits`, present in 2.6.x),
+  `tuiCompactStatus.suppressWhenNativeProviderStatus` (default `true`) hides
+  both lines; set it to `false` to keep them.
+- **When surfaces register:** read once when the TUI loads the plugin, as in
+  V1. Restart OpenCode after changing `tuiSidebarPanel` or
+  `tuiCompactStatus`. If the config cannot be read, only the sidebar is shown.
+- **Refresh:** at once when the session goes idle, after compaction, when you
+  switch model, and when a provider or integration changes (for example after
+  logging in); 150 ms and 600 ms after a step finishes, usage is recorded, a
+  message is sent or reverted, the agent or session metadata changes, or you
+  open the session again; 0.5, 1.5 and 4 s after the panel first appears; and
+  every 60 seconds. Only events of the open session (or, on the home screen,
+  of the same directory) count.
 
 ![Sidebar default variant, classic layout](docs/images/sidebar-variant-a-classic.png)
 
@@ -219,7 +237,7 @@ chat or sent to the model.
 | Command | Report |
 |---|---|
 | `/status-provider` (or `/status`) | Current quota/usage for every enabled provider. |
-| `/status-provider-info` | Diagnostics for toast, TUI, pricing and local storage. Optional JSON, e.g. `{"refreshGoogleTokens": true}`. |
+| `/status-provider-info` | Diagnostics for toasts, the `plugins` entry in `opencode.json(c)` (`plugins:` section), pricing and local storage (`session_v2` / `session_message`). Optional JSON, e.g. `{"refreshGoogleTokens": true}`. |
 | `/status_config` | Show the current config, or set `enabledProviders` / `providerOrder` with JSON, e.g. `/status_config {"enabledProviders":["copilot","openai"]}`. |
 | `/pricing_refresh` | Refresh the local pricing snapshot from models.dev (no arguments). |
 | `/tokens_today` | Token + cost summary for today (local calendar day). |
@@ -503,6 +521,9 @@ Key fields (`src/lib/types.ts` has the full list):
 | `showSessionTimer` | `boolean` | `true` | Show a session stopwatch (`HH:MM:SS`) next to the sidebar `Status` heading and in the prompt line. |
 | `tuiSidebarPanel.enabled` | `boolean` | `true` | Show the sidebar panel. |
 | `tuiCompactStatus.enabled` | `boolean` | `false` | Opt-in compact status on the prompt line and home screen. The prompt line narrows to the current model's provider. |
+| `tuiCompactStatus.sessionPrompt` / `tuiCompactStatus.homeBottom` | `boolean` | `true` | Which compact lines to show when `tuiCompactStatus.enabled` is on. |
+| `tuiCompactStatus.suppressWhenNativeProviderStatus` | `boolean` | `true` | Hide the compact lines when OpenCode shows usage limits itself (`client.experimental.usage.limits`). |
+| `tuiCompactStatus.maxWidth` | `number` | `96` | Maximum width of the compact line. |
 | `anthropicBinaryPath` | `string` | `"claude"` | Local Claude CLI used by the Anthropic fallback. |
 | `pricingSnapshot.source` | `"auto" \| "bundled" \| "runtime"` | `"auto"` | Where pricing data comes from. |
 | `requestTimeoutMs` | `number` | `5000` | Timeout for remote provider API calls. |
@@ -704,8 +725,9 @@ icon   [◇ Synth]
 | npm release | Not published for V2; npm still serves the V1 line. |
 | Provider credentials | Only Anthropic (browser OAuth), OpenAI (Codex OAuth) and Gemini CLI read V2 connections. Others use V1 sources; see [Authentication on V2](#authentication-on-v2). |
 | Anthropic | Only the plugin's own **Claude Pro/Max (browser)** method is handled. Other V1 Anthropic credential paths (Claude Code auto login, CCS OAuth) do not get the OAuth request handling, and failed requests are not retried after a 401/403. |
-| Home screen compact line | Still computed in the TUI from V1 sources (session rows come from the server). Off by default. |
-| V1 tool | The `status_provider_info` model tool is V1-only; on V2 use `/status-provider-info`. |
+| Surface toggles | `tuiSidebarPanel` / `tuiCompactStatus` are read once at TUI start (V1 behaviour); changes need a restart. The session context panel is not affected by these toggles. |
+| Native usage detection | Unit-tested against the 2.6.7 client shape; whether the host actually renders usage limits for your providers is not checked, so with the default `suppressWhenNativeProviderStatus: true` the compact lines stay hidden on 2.6.x. |
+| Model tool | `status_provider_info` is registered with `tool.transform`; its report opens in the private panel of that session (V1 put it in the transcript). Not yet checked on a real host. |
 | Workspaces | Reports and status are scoped by directory; workspace identity is not checked yet. |
 | OpenAI | Only Codex OAuth logins (`chatgpt-browser`, `chatgpt-headless`) report usage; **Sign in with ChatGPT** (`chatgpt-token-sharing`) shows `Unsupported OpenAI login method`. `/status_status` diagnostics still describe the v1 auth file. |
 | Real-host checks | OpenAI, Gemini and Antigravity are unit-tested but not yet checked on a real 2.6.7 host. Token reports and session tokens were checked against a real 2.6.7 database, not yet through the report panel of a running host. |

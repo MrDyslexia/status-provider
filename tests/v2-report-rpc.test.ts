@@ -129,6 +129,61 @@ describe("private report RPC", () => {
     expect(loadContext).not.toHaveBeenCalled();
   });
 
+  it("serves the home compact line for the plugin location (no session)", async () => {
+    let home!: (input: unknown) => Promise<unknown>;
+    const register = vi.fn(async (_contract, handlers) => {
+      home = handlers.home;
+      return { dispose: vi.fn(), events: { emit: vi.fn() } };
+    });
+    const get = vi.fn();
+    const loadHome = vi.fn().mockResolvedValue({ status: "ready", text: "Claude 75%" });
+    await registerReportRpc({
+      rpc: { register }, session: { get }, location: { directory: "/project" },
+    } as never, vi.fn(), vi.fn(), vi.fn(), loadHome);
+    await expect(home({})).resolves.toEqual({ status: "ready", text: "Claude 75%" });
+    expect(loadHome).toHaveBeenCalledOnce();
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it("rejects invalid home requests before loading", async () => {
+    let home!: (input: unknown) => Promise<unknown>;
+    const register = vi.fn(async (_contract, handlers) => {
+      home = handlers.home;
+      return { dispose: vi.fn(), events: { emit: vi.fn() } };
+    });
+    const loadHome = vi.fn();
+    await registerReportRpc({
+      rpc: { register }, session: { get: vi.fn() }, location: { directory: "/project" },
+    } as never, vi.fn(), vi.fn(), vi.fn(), loadHome);
+    for (const invalid of [null, [], "x", { sessionID: "s1" }, { extra: 1 }]) {
+      await expect(home(invalid)).rejects.toThrow("Invalid home request");
+    }
+    expect(loadHome).not.toHaveBeenCalled();
+  });
+
+  it("reports the home line disabled when no loader is wired", async () => {
+    let home!: (input: unknown) => Promise<unknown>;
+    const register = vi.fn(async (_contract, handlers) => {
+      home = handlers.home;
+      return { dispose: vi.fn(), events: { emit: vi.fn() } };
+    });
+    await registerReportRpc({
+      rpc: { register }, session: { get: vi.fn() }, location: { directory: "/project" },
+    } as never, vi.fn(), vi.fn());
+    await expect(home({})).resolves.toEqual({ status: "disabled" });
+  });
+
+  it("declares the home method and the report event in the private RPC contract", async () => {
+    const { StatusProviderRpc } = await import("../src/rpc.js");
+    const contract = StatusProviderRpc as unknown as {
+      methods: Record<string, { input: { additionalProperties?: boolean; properties?: object }; output: { required: string[] } }>;
+      events: Record<string, { schema: { required: string[] } }>;
+    };
+    expect(contract.methods.home?.input).toMatchObject({ properties: {}, additionalProperties: false });
+    expect(contract.methods.home?.output.required).toEqual(["status"]);
+    expect(contract.events.report?.schema.required).toEqual(["sessionID", "title", "text"]);
+  });
+
   it("declares the context method in the private RPC contract", async () => {
     const { StatusProviderRpc } = await import("../src/rpc.js");
     const contract = StatusProviderRpc as unknown as { methods: Record<string, { input: unknown; output: { required: string[] } }> };

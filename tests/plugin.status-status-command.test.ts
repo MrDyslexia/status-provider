@@ -29,7 +29,7 @@ const mocks = vi.hoisted(() => ({
   fetchSessionTokensForDisplay: vi.fn(),
   collectStatusStatusLiveProbes: vi.fn(),
   buildStatusStatusReport: vi.fn(),
-  inspectTuiConfig: vi.fn(),
+  inspectPluginConfig: vi.fn(),
   refreshGoogleTokensForAllAccounts: vi.fn(),
 }));
 
@@ -66,8 +66,8 @@ vi.mock("../src/lib/status-status.js", () => ({
   buildStatusStatusReport: mocks.buildStatusStatusReport,
 }));
 
-vi.mock("../src/lib/tui-config-diagnostics.js", () => ({
-  inspectTuiConfig: mocks.inspectTuiConfig,
+vi.mock("../src/lib/plugin-config-diagnostics.js", () => ({
+  inspectPluginConfig: mocks.inspectPluginConfig,
 }));
 
 vi.mock("../src/lib/google.js", () => ({
@@ -94,15 +94,15 @@ describe("/status-provider-info command behavior", () => {
     });
     mocks.resolveQwenLocalPlanCached.mockResolvedValue({ state: "none" });
     mocks.resolveAlibabaCodingPlanAuthCached.mockResolvedValue({ state: "none" });
-    mocks.inspectTuiConfig.mockResolvedValue({
+    mocks.inspectPluginConfig.mockResolvedValue({
       workspaceRoot: process.cwd(),
       configRoot: process.cwd(),
       configured: false,
-      inferredSelectedPath: null,
       presentPaths: [],
       candidatePaths: [],
       statusPluginConfigured: false,
       statusPluginConfigPaths: [],
+      statusPluginEntries: [],
     });
     mocks.refreshGoogleTokensForAllAccounts.mockResolvedValue({ attempted: false });
     mocks.collectStatusStatusLiveProbes.mockResolvedValue([
@@ -166,7 +166,7 @@ describe("/status-provider-info command behavior", () => {
     ).rejects.toThrow(COMMAND_HANDLED_SENTINEL);
 
     expect(mocks.collectStatusStatusLiveProbes).toHaveBeenCalledTimes(1);
-    expect(mocks.inspectTuiConfig).toHaveBeenCalledWith({
+    expect(mocks.inspectPluginConfig).toHaveBeenCalledWith({
       roots: {
         workspaceRoot: process.cwd(),
         configRoot: process.cwd(),
@@ -186,6 +186,7 @@ describe("/status-provider-info command behavior", () => {
         workspaceConfigPaths: [],
         settingSources: {},
         configIssues: [],
+        pluginDiagnostics: expect.objectContaining({ statusPluginEntries: [] }),
         geminiCliClient: client,
         providerLiveProbes: [
           {

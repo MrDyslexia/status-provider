@@ -631,15 +631,15 @@ describe("buildStatusStatusReport", () => {
         showOnBothFail: "/tmp/config/status-provider/config.json (status-provider/config.json)",
         "layout.maxWidth": "/tmp/project/status-provider/config.json (status-provider/config.json)",
       },
-      tuiDiagnostics: {
+      pluginDiagnostics: {
         workspaceRoot: "/tmp/workspace",
         configRoot: "/tmp/project",
         configured: true,
-        inferredSelectedPath: "/tmp/project/tui.jsonc",
-        presentPaths: ["/tmp/config/tui.json", "/tmp/project/tui.jsonc"],
-        candidatePaths: ["/tmp/config/tui.json", "/tmp/config/tui.jsonc", "/tmp/project/tui.json", "/tmp/project/tui.jsonc"],
+        presentPaths: ["/tmp/config/opencode.json", "/tmp/project/opencode.jsonc"],
+        candidatePaths: ["/tmp/config/opencode.json", "/tmp/config/opencode.jsonc", "/tmp/project/opencode.json", "/tmp/project/opencode.jsonc"],
         statusPluginConfigured: true,
-        statusPluginConfigPaths: ["/tmp/project/tui.jsonc"],
+        statusPluginConfigPaths: ["/tmp/project/opencode.jsonc"],
+        statusPluginEntries: ["/home/me/src/status-provider"],
       },
       enabledProviders: ["copilot"],
       anthropicBinaryPath: "/opt/claude/bin/claude",
@@ -676,17 +676,20 @@ describe("buildStatusStatusReport", () => {
     expect(report).toContain(
       "- setting_sources: enabled<=/tmp/config/status-provider/config.json (status-provider/config.json) | enableToast<=/tmp/config/status-provider/config.json (status-provider/config.json) | minIntervalMs<=/tmp/project/status-provider/config.json (status-provider/config.json) | enabledProviders<=/tmp/project/status-provider/config.json (status-provider/config.json) | pricingSnapshot.source<=/tmp/config/status-provider/config.json (status-provider/config.json) | pricingSnapshot.autoRefresh<=/tmp/project/status-provider/config.json (status-provider/config.json) | showOnIdle<=/tmp/config/status-provider/config.json (status-provider/config.json) | showOnQuestion<=/tmp/project/status-provider/config.json (status-provider/config.json) | showOnCompact<=/tmp/project/status-provider/config.json (status-provider/config.json) | showOnBothFail<=/tmp/config/status-provider/config.json (status-provider/config.json) | layout.maxWidth<=/tmp/project/status-provider/config.json (status-provider/config.json)",
     );
-    expect(report).toContain("tui:");
+    expect(report).not.toContain("tui:");
+    expect(report).not.toContain("inferred_selected_config_path");
+    expect(report).toContain("plugins:");
     expect(report).toContain("- workspace_root: /tmp/workspace");
     expect(report).toContain("- config_root: /tmp/project");
     expect(report).toContain("- config_configured: true");
-    expect(report).toContain("- inferred_selected_config_path: /tmp/project/tui.jsonc");
-    expect(report).toContain("- present_config_paths: /tmp/config/tui.json | /tmp/project/tui.jsonc");
+    expect(report).toContain("- present_config_paths: /tmp/config/opencode.json | /tmp/project/opencode.jsonc");
     expect(report).toContain(
-      "- candidate_config_paths: /tmp/config/tui.json | /tmp/config/tui.jsonc | /tmp/project/tui.json | /tmp/project/tui.jsonc",
+      "- candidate_config_paths: /tmp/config/opencode.json | /tmp/config/opencode.jsonc | /tmp/project/opencode.json | /tmp/project/opencode.jsonc",
     );
     expect(report).toContain("- status_plugin_configured: true");
-    expect(report).toContain("- status_plugin_paths: /tmp/project/tui.jsonc");
+    expect(report).toContain("- status_plugin_paths: /tmp/project/opencode.jsonc");
+    expect(report).toContain("- status_plugin_entries: /home/me/src/status-provider");
+    expect(report).toContain("- storage_tables: session_v2, session_message");
     expect(report).toContain(
       "- auth.json: preferred=/tmp/auth.json present=(none) candidates=/tmp/auth.json",
     );

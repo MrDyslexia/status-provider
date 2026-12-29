@@ -39,6 +39,16 @@ export const StatusProviderRpc = Rpc.define({
         additionalProperties: false,
       },
     },
+    // Home compact line (all providers, no session) computed by the server, which can read V2 connections.
+    home: {
+      input: { type: "object", properties: {}, additionalProperties: false },
+      output: {
+        type: "object",
+        properties: { status: surfaceStatus, text: { type: "string" } },
+        required: ["status"],
+        additionalProperties: false,
+      },
+    },
     // Per-session server estimate (system prompt, skills listing, tool definitions) for the context panel.
     context: {
       input: {
@@ -107,6 +117,20 @@ export const StatusProviderRpc = Rpc.define({
           duration: { type: "number" },
         },
         required: ["sessionID", "message", "variant"],
+        additionalProperties: false,
+      },
+    },
+    // `status_provider_info` tool output, shown in the private report panel (not in the model context).
+    report: {
+      schema: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          workspaceID: { type: "string" },
+          title: { type: "string" },
+          text: { type: "string" },
+        },
+        required: ["sessionID", "title", "text"],
         additionalProperties: false,
       },
     },

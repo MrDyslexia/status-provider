@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-28
+
+First release for **OpenCode V2** (tested with 2.6.7). OpenCode v1 users stay
+on `0.3.x` (branch `status-provider-v1`).
+
+### Breaking
+
+- The package exports `.`, `./server` and `./tui` now load only in OpenCode V2;
+  `@opencode/plugin` 2.6.7 is a peer dependency and the V1
+  `@opencode-ai/plugin` peer was removed.
+- `init` registers the plugin with `opencode plugin add status-provider` and no
+  longer edits `opencode.json` or `tui.json`; `update` runs
+  `opencode plugin update status-provider` and drops `--global`, `--project`
+  and npm version pinning; `show` lists connected OpenCode integrations.
+- Reports (`/status`, `/tokens_*`, `/status-provider-info`, …) open in a
+  private TUI panel and are never sent to the model.
+
+### Added
+
+- V2 server and TUI entrypoints with a private RPC for reports, sidebar status
+  and toasts.
+- Anthropic "Claude Pro/Max (browser)" OAuth method with HTTP hooks for the
+  plugin's own connection (expired tokens are never sent).
+- Usage status from V2 connections for Anthropic, OpenAI (Codex logins),
+  Gemini CLI (`opencode-gemini-auth` 2.x), GitHub Copilot (GitHub.com login)
+  and the API-key providers (Z.ai, Zhipu, NanoGPT, MiniMax global/CN, Kimi,
+  Synthetic, Chutes, Alibaba).
+- "Contexto de sesión" sidebar panel for local models: context used against
+  the model window and an estimated breakdown by category or by tool.
+- `init` checks provider connections, offers `opencode auth login` and
+  companion plugin installs, and supports `--dry-run`.
+
+### Changed
+
+- Session tokens, `/tokens_*` reports and storage stats read OpenCode V2
+  storage (`session_message`, `session_v2`).
+- Antigravity (`opencode-antigravity-auth` 2.x) uses the daily quota host,
+  honors `OPENCODE_CONFIG_DIR` and skips disabled accounts; Gemini CLI queries
+  `retrieveUserQuota`.
+
+## [0.3.0] - 2026-10-07
+
 ### Fixed
 
 - Anthropic status polling is now read-only, preventing TUI and server processes

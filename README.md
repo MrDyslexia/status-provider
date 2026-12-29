@@ -20,10 +20,9 @@ OpenCode plugin and CLI that shows how much quota/usage you have left across
 > **This branch (`main`) targets OpenCode V2** (tested with **2.6.7**).
 >
 > - **OpenCode v1 users:** use the [`status-provider-v1`](https://github.com/MrDyslexia/status-provider/tree/status-provider-v1)
->   branch or the `0.3.x` releases on npm.
-> - **V2 is not on npm yet.** The `status-provider` package on npm is still the
->   V1 line. Until a V2 release is published, install V2 from a local clone
->   ([Install from a local clone](#install-from-a-local-clone-works-today)).
+>   branch or pin the `0.3.x` releases on npm (`status-provider@0.3`).
+> - **V2 is on npm from `2.0.0`** as `latest`: `opencode plugin add status-provider`
+>   ([Install from npm](#install-from-npm)).
 
 ## Table of contents
 
@@ -72,7 +71,7 @@ your providers already expose. No LLM call is used to compute it.
 - For a local clone: [Bun](https://bun.sh) `1.3.4` (the repo's `packageManager`).
 - The CLI runs on Node.js `>=18`.
 
-### Install from a local clone (works today)
+### Install from a local clone (development)
 
 1. Clone and build:
 
@@ -108,16 +107,16 @@ your providers already expose. No LLM call is used to compute it.
 Run `bun run build` again after every `git pull`; OpenCode loads the built
 `dist/` files.
 
-### Install from npm (after the V2 release)
+### Install from npm
 
-Once a V2 version is published, register it with OpenCode's own command:
+Register the published package (`2.0.0` and later) with OpenCode's own command:
 
 ```bash
 opencode plugin add status-provider
 ```
 
 `status-provider init` runs that command for you (see [CLI reference](#cli-reference)).
-Today this command installs the npm package, which is still the V1 line.
+Restart OpenCode afterwards (`opencode service restart`).
 
 ### Try it in isolation
 
@@ -504,9 +503,9 @@ From a local clone, run `node dist/bin/status-provider.js <command>`.
 | `update` | `--dry-run` (`-n`) | Runs `opencode plugin update status-provider`; `--dry-run` prints the command instead. Restart OpenCode afterwards. |
 | `--help` / `-h` / `help` | — | Prints usage. |
 
-> `init` registers the **npm** package. Until V2 is published, use the
-> [local clone install](#install-from-a-local-clone-works-today) and only use
-> `status-provider config` to write the config file.
+> `init` registers the **npm** package (`status-provider` `2.0.0`+). When you
+> run a [local clone](#install-from-a-local-clone-development), skip the
+> registration and only use `status-provider config` to write the config file.
 
 ## Configuration
 
@@ -797,7 +796,6 @@ icon   [◇ Synth]
 
 | Area | Current state |
 |---|---|
-| npm release | Not published for V2; npm still serves the V1 line. |
 | Provider credentials | Anthropic (browser OAuth), OpenAI (Codex OAuth), Gemini CLI, Copilot (GitHub.com login) and the API-key providers read V2 connections. Cursor, Qwen Code, OpenCode Go and Crof use V1 sources only; see [Authentication on V2](#authentication-on-v2). |
 | API-key providers and Copilot | Integration ids come from OpenCode 2.6.7 strings and its V1 import (`nano-gpt` is assumed from models.dev). Not yet checked on a real host. `/status_status` diagnostics for these providers do not list the V2 connection as a checked path, and Copilot diagnostics still describe the v1 auth file. GitHub Enterprise Copilot logins and `COPILOT_GITHUB_TOKEN` connections are not supported for usage. |
 | Anthropic | Only the plugin's own **Claude Pro/Max (browser)** method is handled. Other V1 Anthropic credential paths (Claude Code auto login, CCS OAuth) do not get the OAuth request handling, and failed requests are not retried after a 401/403. |
@@ -848,7 +846,7 @@ process for new providers, and the validation sandbox.
 | Line | Branch | npm |
 |---|---|---|
 | V1 (OpenCode v1) | `status-provider-v1` (frozen) | `0.1.x` – `0.3.x` |
-| V2 (OpenCode V2) | `main` | Not published yet |
+| V2 (OpenCode V2) | `main` | `2.x` (`latest`) |
 
 `status-provider` is a clean-history successor derived from prior fork work,
 maintained as an independent project with its own package identity, config

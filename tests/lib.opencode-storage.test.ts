@@ -54,6 +54,7 @@ describe("opencode storage multi-session reads", () => {
             {
               id: "msg-second-batch",
               session_id: "ses_999",
+              type: "assistant",
               time_created: 10,
               data: JSON.stringify({ role: "assistant" }),
             },
@@ -64,6 +65,7 @@ describe("opencode storage multi-session reads", () => {
           {
             id: "msg-first-batch",
             session_id: "ses_000",
+            type: "assistant",
             time_created: 20,
             data: JSON.stringify({ role: "assistant" }),
           },

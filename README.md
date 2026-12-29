@@ -231,6 +231,13 @@ chat or sent to the model.
 | `/tokens_session_all` | Current session plus its child/subagent sessions. |
 | `/tokens_between` | Between two `YYYY-MM-DD` dates (local timezone, inclusive). |
 
+Token reports, the sidebar session tokens and the `/status-provider-info`
+storage counts read OpenCode's V2 database (`opencode.db`, tables
+`session_message` and `session_v2`) read-only. Usage comes from assistant
+messages and completed compaction summaries; cost is computed from the pricing
+snapshot. Session tokens appear in the sidebar together with at least one
+active provider.
+
 One command shows a toast instead of a report:
 
 | Command | What it does |
@@ -701,7 +708,7 @@ icon   [◇ Synth]
 | V1 tool | The `status_provider_info` model tool is V1-only; on V2 use `/status-provider-info`. |
 | Workspaces | Reports and status are scoped by directory; workspace identity is not checked yet. |
 | OpenAI | Only Codex OAuth logins (`chatgpt-browser`, `chatgpt-headless`) report usage; **Sign in with ChatGPT** (`chatgpt-token-sharing`) shows `Unsupported OpenAI login method`. `/status_status` diagnostics still describe the v1 auth file. |
-| Real-host checks | OpenAI, Gemini, Antigravity and the token reports are unit-tested but not yet checked on a real 2.6.7 host. |
+| Real-host checks | OpenAI, Gemini and Antigravity are unit-tested but not yet checked on a real 2.6.7 host. Token reports and session tokens were checked against a real 2.6.7 database, not yet through the report panel of a running host. |
 | Session context panel | Unit-tested, not yet checked on a real host. The split is an estimate (about 4 characters per token). Until the server has seen a request for the session (for example right after a restart), system prompt, skills and tool definitions are missing from the split. |
 
 ## Development

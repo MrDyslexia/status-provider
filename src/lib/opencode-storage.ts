@@ -8,10 +8,10 @@ import { openOpenCodeSqliteReadOnly } from "./opencode-sqlite.js";
 /**
  * Error thrown when a session is not found.
  *
- * With OpenCode >=1.2, sessions/messages live in SQLite (`opencode.db`).
- * This is thrown by iterAssistantMessagesForSession when the database is
- * missing/unreadable, the session id is invalid, or the session row does
- * not exist.
+ * OpenCode V2 keeps sessions in `session_v2` and messages in `session_message`
+ * inside SQLite (`opencode.db`). This is thrown by
+ * iterAssistantMessagesForSession when the database is missing/unreadable, the
+ * session id is invalid, or the session row does not exist.
  */
 export class SessionNotFoundError extends Error {
   constructor(
@@ -86,9 +86,20 @@ export function getOpenCodeDbPath(): string {
   return pickFirstExistingPath(getOpenCodeDbPathCandidates());
 }
 
+/**
+ * OpenCode V2 storage (2.6.x): `session_message` rows carry a `type` column.
+ * Model usage lives in `assistant` rows and in `compaction` rows (the summary
+ * request of a compaction, the V1 `summary` assistant message): both carry
+ * `data.tokens`, `data.cost` and `data.model{id,providerID}`. A compaction row
+ * without `tokens` (not completed) is not usage and is skipped.
+ */
+const USAGE_MESSAGE_TYPES = ["assistant", "compaction"] as const;
+const USAGE_TYPES_SQL = USAGE_MESSAGE_TYPES.map((t) => `'${t}'`).join(", ");
+
 type MessageRow = {
   id: string;
   session_id: string;
+  type: string;
   time_created: number;
   time_updated?: number;
   data: string;
@@ -130,27 +141,31 @@ function mapRowToOpenCodeMessage(row: MessageRow): OpenCodeMessage | null {
   if (!row || typeof row !== "object") return null;
   if (typeof row.id !== "string" || typeof row.session_id !== "string") return null;
   if (typeof row.time_created !== "number") return null;
+  if (row.type !== "assistant" && row.type !== "compaction") return null;
 
   const payload = asRecord(safeJsonParse(row.data));
   if (!payload) return null;
 
+  const tokens = asRecord(payload.tokens);
+  if (row.type === "compaction" && !tokens) return null;
+
   const payloadTime = asRecord(payload.time);
-  const role = normalizeString(payload.role) ?? "unknown";
+  const model = asRecord(payload.model);
 
   return {
     id: row.id,
     sessionID: row.session_id,
-    role,
-    providerID: normalizeString(payload.providerID),
-    modelID: normalizeString(payload.modelID),
-    tokens: payload.tokens as OpenCodeTokens | undefined,
+    role: "assistant",
+    providerID: normalizeString(model?.providerID),
+    modelID: normalizeString(model?.id),
+    tokens: (tokens ?? undefined) as OpenCodeTokens | undefined,
     cost: normalizeNumber(payload.cost),
     time: {
       created: row.time_created,
       completed: normalizeNumber(payloadTime?.completed),
     },
     agent: normalizeString(payload.agent),
-    mode: normalizeString(payload.mode),
+    mode: row.type === "compaction" ? "compaction" : undefined,
   };
 }
 
@@ -202,7 +217,7 @@ function buildMessageQuery(params: {
     throw new Error("buildMessageQuery received both sessionID and sessionIDs");
   }
 
-  const where: string[] = [];
+  const where: string[] = [`type IN (${USAGE_TYPES_SQL})`];
   const args: unknown[] = [];
 
   if (params.sessionID) {
@@ -228,31 +243,18 @@ function buildMessageQuery(params: {
   }
 
   const sql =
-    `SELECT id, session_id, time_created, time_updated, data FROM "message"` +
-    (where.length ? ` WHERE ${where.join(" AND ")}` : "") +
+    `SELECT id, session_id, type, time_created, time_updated, data FROM "session_message"` +
+    ` WHERE ${where.join(" AND ")}` +
     ` ORDER BY time_created ASC, id ASC`;
 
   return { sql, args };
-}
-
-async function hasJsonExtract(conn: { get<T = unknown>(sql: string, params?: unknown[]): T | null }): Promise<boolean> {
-  try {
-    const row = conn.get<{ r: string }>(
-      "SELECT json_extract('{\"role\":\"assistant\"}', '$.role') as r",
-    );
-    return row?.r === "assistant";
-  } catch {
-    return false;
-  }
 }
 
 function mapAssistantMessages(rows: MessageRow[]): OpenCodeMessage[] {
   const out: OpenCodeMessage[] = [];
   for (const row of rows) {
     const msg = mapRowToOpenCodeMessage(row);
-    if (!msg) continue;
-    if (String(msg.role).toLowerCase() !== "assistant") continue;
-    out.push(msg);
+    if (msg) out.push(msg);
   }
   return out;
 }
@@ -277,22 +279,18 @@ export async function getOpenCodeDbStats(): Promise<OpenCodeDbStats> {
 
   const conn = await db.open();
   try {
-    const sessionRow = conn.get<{ c: number }>(`SELECT count(*) as c FROM "session"`);
-    const messageRow = conn.get<{ c: number }>(`SELECT count(*) as c FROM "message"`);
+    const sessionRow = conn.get<{ c: number }>(`SELECT count(*) as c FROM "session_v2"`);
+    const messageRow = conn.get<{ c: number }>(`SELECT count(*) as c FROM "session_message"`);
 
-    let assistantCount = 0;
-    if (await hasJsonExtract(conn)) {
-      const a = conn.get<{ c: number }>(
-        `SELECT count(*) as c FROM "message" WHERE json_extract(data, '$.role') = 'assistant'`,
-      );
-      assistantCount = typeof a?.c === "number" ? a.c : 0;
-    } else {
-      const rows = conn.all<{ data: string }>(`SELECT data FROM "message"`);
-      for (const r of rows) {
-        const payload = asRecord(safeJsonParse(r.data));
-        if (payload?.role === "assistant") assistantCount += 1;
-      }
-    }
+    // Same rows the token reports read: assistant rows plus completed compactions.
+    const assistantRow = conn.get<{ c: number }>(
+      `SELECT count(*) as c FROM "session_message" WHERE type = 'assistant'`,
+    );
+    let assistantCount = typeof assistantRow?.c === "number" ? assistantRow.c : 0;
+    const compactions = conn.all<MessageRow>(
+      `SELECT id, session_id, type, time_created, data FROM "session_message" WHERE type = 'compaction'`,
+    );
+    assistantCount += mapAssistantMessages(compactions).length;
 
     return {
       dbPath: db.dbPath,
@@ -340,7 +338,7 @@ export async function iterAssistantMessagesForSession(params: {
 
   const conn = await db.open();
   try {
-    const exists = conn.get<{ ok: number }>(`SELECT 1 as ok FROM "session" WHERE id = ? LIMIT 1`, [
+    const exists = conn.get<{ ok: number }>(`SELECT 1 as ok FROM "session_v2" WHERE id = ? LIMIT 1`, [
       sessionID,
     ]);
     if (!exists) {
@@ -403,7 +401,7 @@ export async function readAllSessionsIndex(): Promise<Record<string, OpenCodeSes
   const conn = await db.open();
   try {
     const rows = conn.all<SessionRow>(
-      `SELECT id, title, parent_id, time_created, time_updated FROM "session" ORDER BY time_created ASC, id ASC`,
+      `SELECT id, title, parent_id, time_created, time_updated FROM "session_v2" ORDER BY time_created ASC, id ASC`,
     );
 
     for (const row of rows) {

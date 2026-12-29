@@ -12,6 +12,7 @@ import { join } from "path";
 import { resolveEnvTemplate } from "./env-template.js";
 import { getOpencodeRuntimeDirCandidates } from "./opencode-runtime-paths.js";
 import { parseJsonOrJsonc } from "./jsonc.js";
+import { readV2ApiKey } from "./v2-api-key-source.js";
 
 /** A candidate config file path with its format */
 export interface ConfigCandidate {
@@ -206,6 +207,16 @@ export interface ResolveProviderApiKeyConfig<Source extends string> {
   /** Candidate config file paths to trust for provider-secret lookup. */
   getConfigCandidates?: () => ConfigCandidate[];
 
+  /**
+   * OpenCode V2 integration ids checked before every V1 source. An active connection without a
+   * usable key resolves to no key (V1 sources are not consulted); no active connection or a
+   * failed host read keeps the V1 order.
+   */
+  v2?: {
+    integrationIDs: readonly string[];
+    source: Source;
+  };
+
   /** Optional auth.json fallback config. Omit for providers without auth fallback. */
   auth?: {
     readAuth: () => Promise<unknown | null>;
@@ -335,6 +346,12 @@ export async function resolveApiKey<Source extends string>(
 export async function resolveProviderApiKey<Source extends string>(
   config: ResolveProviderApiKeyConfig<Source>,
 ): Promise<ApiKeyResult<Source> | null> {
+  if (config.v2) {
+    const v2 = await readV2ApiKey(config.v2.integrationIDs);
+    if (v2?.state === "key") return { key: v2.key, source: config.v2.source };
+    if (v2?.state === "invalid") return null;
+  }
+
   const envAndConfig = {
     envVars: config.envVars,
     extractFromConfig: (candidate: unknown) =>

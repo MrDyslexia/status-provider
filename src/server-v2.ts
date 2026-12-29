@@ -12,6 +12,9 @@ import { setGeminiCliStatusSource } from "./lib/google-gemini-cli.js";
 import { createV2GeminiCliStatusSource } from "./lib/v2-google-status-auth.js";
 import { setOpenAIStatusSource } from "./lib/openai.js";
 import { createV2OpenAIStatusSource } from "./lib/v2-openai-status-auth.js";
+import { createV2ApiKeySource, setV2ApiKeySource } from "./lib/v2-api-key-source.js";
+import { setCopilotStatusSource } from "./lib/copilot.js";
+import { createV2CopilotStatusSource } from "./lib/v2-copilot-status-auth.js";
 import { createContextEstimateStore, registerContextEstimateHook } from "./lib/v2-context-hook.js";
 import { registerProviderInfoTool } from "./lib/v2-provider-info-tool.js";
 
@@ -27,6 +30,8 @@ export default Plugin.define({
     let restoreAuthReader: (() => void) | undefined;
     let restoreGeminiSource: (() => void) | undefined;
     let restoreOpenAISource: (() => void) | undefined;
+    let restoreApiKeySource: (() => void) | undefined;
+    let restoreCopilotSource: (() => void) | undefined;
     let stopContextHook: (() => Promise<void>) | undefined;
     let infoTool: { dispose: () => Promise<void> } | undefined;
     let toolHook: { dispose: () => Promise<void> } | undefined;
@@ -55,6 +60,11 @@ export default Plugin.define({
       restoreGeminiSource = setGeminiCliStatusSource(createV2GeminiCliStatusSource(context));
       // OpenAI status reads the active openai Codex OAuth connection, else V1 auth.json.
       restoreOpenAISource = setOpenAIStatusSource(createV2OpenAIStatusSource(context));
+      // API-key providers (Z.ai, Zhipu, NanoGPT, MiniMax, Kimi, Synthetic, Chutes, Alibaba) read
+      // their V2 key connection first, else their V1 env/config/auth-file sources.
+      restoreApiKeySource = setV2ApiKeySource(createV2ApiKeySource(context));
+      // Copilot personal usage reads the github-copilot device login, else V1 auth.json; PAT config still wins.
+      restoreCopilotSource = setCopilotStatusSource(createV2CopilotStatusSource(context));
       registration = await registerReportRpc(
         context, runtime.runReport, runtime.loadStatusSurfaces, (sessionID) => contextEstimates.get(sessionID),
         runtime.loadHomeStatus,
@@ -104,6 +114,8 @@ export default Plugin.define({
         restoreAuthReader?.();
         restoreGeminiSource?.();
         restoreOpenAISource?.();
+        restoreApiKeySource?.();
+        restoreCopilotSource?.();
       };
     } catch (error) {
       stopEvents?.();
@@ -117,6 +129,8 @@ export default Plugin.define({
       restoreAuthReader?.();
       restoreGeminiSource?.();
       restoreOpenAISource?.();
+      restoreApiKeySource?.();
+      restoreCopilotSource?.();
       throw error;
     }
   },

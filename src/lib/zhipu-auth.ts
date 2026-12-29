@@ -7,6 +7,7 @@ import {
 } from "./api-key-resolver.js";
 import { sanitizeDisplayText } from "./display-sanitize.js";
 import { getAuthPaths, readAuthFileCached } from "./opencode-auth.js";
+import { readV2ApiKey, V2_CONNECTION_KEY_SOURCE } from "./v2-api-key-source.js";
 
 import type { AuthData, ZaiAuthData } from "./types.js";
 
@@ -14,13 +15,16 @@ export const DEFAULT_ZHIPU_AUTH_CACHE_MAX_AGE_MS = 5_000;
 const ZHIPU_AUTH_KEYS = ["zhipu-coding-plan"] as const;
 const ZHIPU_PROVIDER_KEYS = ["zhipu", "zhipu-coding-plan", "glm-coding-plan"] as const;
 const ALLOWED_ZHIPU_ENV_VARS = ["ZHIPU_API_KEY", "ZHIPU_CODING_PLAN_API_KEY"] as const;
+/** OpenCode V2 integration ids: models.dev id first, then V1 auth-file keys OpenCode migrates as-is. */
+const ZHIPU_V2_INTEGRATION_IDS = ["zhipuai-coding-plan", "zhipu-coding-plan"] as const;
 
 export type ZhipuKeySource =
   | "env:ZHIPU_API_KEY"
   | "env:ZHIPU_CODING_PLAN_API_KEY"
   | "opencode.json"
   | "opencode.jsonc"
-  | "auth.json";
+  | "auth.json"
+  | typeof V2_CONNECTION_KEY_SOURCE;
 
 export type ResolvedZhipuAuth =
   | { state: "none" }
@@ -42,7 +46,7 @@ export type ZhipuAuthDiagnostics =
     }
   | {
       state: "invalid";
-      source: "auth.json";
+      source: "auth.json" | typeof V2_CONNECTION_KEY_SOURCE;
       checkedPaths: string[];
       authPaths: string[];
       error: string;
@@ -95,6 +99,18 @@ export function resolveZhipuAuth(auth: AuthData | null | undefined): ResolvedZhi
 async function resolveZhipuAuthWithSource(params?: {
   maxAgeMs?: number;
 }): Promise<{ auth: ResolvedZhipuAuth; source: ZhipuKeySource | null }> {
+  // V2 connection first; an active connection without a usable key is reported, not skipped.
+  const v2 = await readV2ApiKey(ZHIPU_V2_INTEGRATION_IDS);
+  if (v2?.state === "key") {
+    return { auth: { state: "configured", apiKey: v2.key }, source: V2_CONNECTION_KEY_SOURCE };
+  }
+  if (v2?.state === "invalid") {
+    return {
+      auth: { state: "invalid", error: `Zhipu OpenCode connection ${v2.reason}` },
+      source: V2_CONNECTION_KEY_SOURCE,
+    };
+  }
+
   const resolvedFromEnvOrConfig = await resolveApiKeyFromEnvAndConfig<ZhipuKeySource>({
     envVars: [
       { name: "ZHIPU_API_KEY", source: "env:ZHIPU_API_KEY" },
@@ -158,7 +174,7 @@ export async function getZhipuAuthDiagnostics(params?: {
   if (auth.state === "invalid") {
     return {
       state: "invalid",
-      source: "auth.json",
+      source: source === V2_CONNECTION_KEY_SOURCE ? source : "auth.json",
       checkedPaths,
       authPaths,
       error: auth.error,

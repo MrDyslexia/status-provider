@@ -514,6 +514,47 @@ export function readStatusConfigWithMeta(): CopilotPatReadResult {
   return { state: "absent", checkedPaths };
 }
 
+/**
+ * Copilot OAuth auth supplied by the V2 host. `not-configured`: no usable personal login (no V1
+ * fallback); `unsupported`: an active connection whose token must not be sent, shown as an error.
+ */
+export type CopilotAuthOverride =
+  | { state: "not-configured" }
+  | { state: "account"; entry: CopilotAuthData }
+  | { state: "unsupported"; message: string };
+
+export interface CopilotStatusSource {
+  /** `undefined`: no V2 connection is active, so the V1 auth file applies. */
+  readAuth(): Promise<CopilotAuthOverride | undefined>;
+}
+
+let statusSource: CopilotStatusSource | undefined;
+
+/** Install the V2 Copilot auth source; returns an owner-checked restore. PAT config still wins. */
+export function setCopilotStatusSource(source: CopilotStatusSource | undefined): () => void {
+  statusSource = source;
+  return () => {
+    if (statusSource === source) statusSource = undefined;
+  };
+}
+
+type CopilotOAuthRead =
+  | { kind: "auth"; authData: AuthData | null }
+  | { kind: "unsupported"; message: string };
+
+async function readCopilotOAuth(): Promise<CopilotOAuthRead> {
+  let override: CopilotAuthOverride | undefined;
+  try {
+    override = await statusSource?.readAuth();
+  } catch {
+    override = undefined;
+  }
+  if (override?.state === "not-configured") return { kind: "auth", authData: null };
+  if (override?.state === "account") return { kind: "auth", authData: { "github-copilot": override.entry } };
+  if (override?.state === "unsupported") return { kind: "unsupported", message: override.message };
+  return { kind: "auth", authData: await readAuthFile() };
+}
+
 function selectCopilotAuth(authData: AuthData | null): {
   auth: CopilotAuthData | null;
   keyName: CopilotAuthKeyName | null;
@@ -1138,8 +1179,11 @@ export async function queryCopilotStatus(options: { requestTimeoutMs?: number } 
     }
   }
 
-  const authData = await readAuthFile();
-  const { auth } = selectCopilotAuth(authData);
+  const oauth = await readCopilotOAuth();
+  if (oauth.kind === "unsupported") {
+    return toStatusError(oauth.message);
+  }
+  const { auth } = selectCopilotAuth(oauth.authData);
   if (!auth) {
     return null;
   }
@@ -1160,7 +1204,10 @@ export async function queryCopilotStatus(options: { requestTimeoutMs?: number } 
 }
 
 export async function hasCopilotStatusRuntimeAvailable(): Promise<boolean> {
-  const diagnostics = getCopilotStatusAuthDiagnostics(await readAuthFile());
+  const oauth = await readCopilotOAuth();
+  // An unsupported V2 login stays visible so the row can explain it.
+  if (oauth.kind === "unsupported") return true;
+  const diagnostics = getCopilotStatusAuthDiagnostics(oauth.authData);
   return diagnostics.billingApiAccessLikely;
 }
 

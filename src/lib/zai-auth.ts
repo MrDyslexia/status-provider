@@ -7,6 +7,7 @@ import {
 } from "./api-key-resolver.js";
 import { sanitizeDisplayText } from "./display-sanitize.js";
 import { getAuthPaths, readAuthFileCached } from "./opencode-auth.js";
+import { readV2ApiKey, V2_CONNECTION_KEY_SOURCE } from "./v2-api-key-source.js";
 
 import type { AuthData, ZaiAuthData } from "./types.js";
 
@@ -14,13 +15,16 @@ export const DEFAULT_ZAI_AUTH_CACHE_MAX_AGE_MS = 5_000;
 const ZAI_AUTH_KEYS = ["zai-coding-plan"] as const;
 const ZAI_PROVIDER_KEYS = ["zai", "zai-coding-plan", "glm"] as const;
 const ALLOWED_ZAI_ENV_VARS = ["ZAI_API_KEY", "ZAI_CODING_PLAN_API_KEY"] as const;
+/** OpenCode V2 integration ids: models.dev id first, then V1 auth-file keys OpenCode migrates as-is. */
+const ZAI_V2_INTEGRATION_IDS = ["zai-coding-plan"] as const;
 
 export type ZaiKeySource =
   | "env:ZAI_API_KEY"
   | "env:ZAI_CODING_PLAN_API_KEY"
   | "opencode.json"
   | "opencode.jsonc"
-  | "auth.json";
+  | "auth.json"
+  | typeof V2_CONNECTION_KEY_SOURCE;
 
 export type ResolvedZaiAuth =
   | { state: "none" }
@@ -42,7 +46,7 @@ export type ZaiAuthDiagnostics =
     }
   | {
       state: "invalid";
-      source: "auth.json";
+      source: "auth.json" | typeof V2_CONNECTION_KEY_SOURCE;
       checkedPaths: string[];
       authPaths: string[];
       error: string;
@@ -95,6 +99,18 @@ export function resolveZaiAuth(auth: AuthData | null | undefined): ResolvedZaiAu
 async function resolveZaiAuthWithSource(params?: {
   maxAgeMs?: number;
 }): Promise<{ auth: ResolvedZaiAuth; source: ZaiKeySource | null }> {
+  // V2 connection first; an active connection without a usable key is reported, not skipped.
+  const v2 = await readV2ApiKey(ZAI_V2_INTEGRATION_IDS);
+  if (v2?.state === "key") {
+    return { auth: { state: "configured", apiKey: v2.key }, source: V2_CONNECTION_KEY_SOURCE };
+  }
+  if (v2?.state === "invalid") {
+    return {
+      auth: { state: "invalid", error: `Z.ai OpenCode connection ${v2.reason}` },
+      source: V2_CONNECTION_KEY_SOURCE,
+    };
+  }
+
   const resolvedFromEnvOrConfig = await resolveApiKeyFromEnvAndConfig<ZaiKeySource>({
     envVars: [
       { name: "ZAI_API_KEY", source: "env:ZAI_API_KEY" },
@@ -158,7 +174,7 @@ export async function getZaiAuthDiagnostics(params?: {
   if (auth.state === "invalid") {
     return {
       state: "invalid",
-      source: "auth.json",
+      source: source === V2_CONNECTION_KEY_SOURCE ? source : "auth.json",
       checkedPaths,
       authPaths,
       error: auth.error,

@@ -287,7 +287,9 @@ is being migrated one provider at a time.
 | OpenAI (`openai`) | The active `openai` connection when it is a Codex OAuth login (method `chatgpt-browser`, labelled **Codex browser (legacy)**, or `chatgpt-headless`, **Codex device code (legacy)**; V1 ChatGPT logins migrate to `chatgpt-browser`). **Sign in with ChatGPT** (`chatgpt-token-sharing`) shows `Unsupported OpenAI login method`; API keys show no row (as on V1). With no active `openai` connection, falls back to the OpenCode v1 auth file. | Unit-tested; not yet checked on a real host. |
 | Gemini CLI (`google-gemini-cli`) | The active `google` connection with method `gemini-cli` (from `opencode-gemini-auth` 2.x). With no active `google` connection, falls back to the OpenCode v1 auth file. | Unit-tested; not yet checked on a real host. |
 | Antigravity (`google-antigravity`) | `antigravity-accounts.json` from `opencode-antigravity-auth` 2.x (not V2 connections). | Unit-tested; not yet checked on a real host. |
-| All other providers | V1 sources only: OpenCode v1 auth file, environment variables, global config, local files. | **Not migrated.** Providers that rely only on OpenCode-managed credentials show no row on a pure V2 setup. |
+| API-key providers: Z.ai, Zhipu, NanoGPT, MiniMax (global and CN), Kimi for Coding, Synthetic, Chutes, Alibaba Coding Plan | The API key of the active V2 connection for the provider's integration (see [API-key providers](#api-key-providers)). With no active connection, the V1 sources in their V1 order: environment variables, global config, OpenCode v1 auth file. | Unit-tested; not yet checked on a real host. |
+| Copilot (`copilot`) | `copilot-status-token.json` (PAT) first, unchanged. Otherwise the active `github-copilot` connection created with **Login with GitHub Copilot** (github.com). With no active connection, falls back to the OpenCode v1 auth file. | Unit-tested; not yet checked on a real host. |
+| Cursor, Qwen Code, OpenCode Go, Crof | V1 sources only: companion plugins, local files, environment variables, global config. | **Not migrated.** |
 
 ### Anthropic: Claude Pro/Max (browser)
 
@@ -324,6 +326,50 @@ What to expect:
   backend; that login shows `Unsupported OpenAI login method` instead of
   usage bars.
 
+### API-key providers
+
+Connect the provider in OpenCode with an API key (`opencode auth login`).
+The plugin reads the key of the active connection of these integrations,
+in this order. The first id is OpenCode's own id; later ids are V1 auth-file
+keys that OpenCode keeps as integration ids when it imports a V1 auth file.
+
+| Provider | V2 integration ids |
+|---|---|
+| Z.ai | `zai-coding-plan` |
+| Zhipu | `zhipuai-coding-plan`, `zhipu-coding-plan` |
+| NanoGPT | `nano-gpt`, `nanogpt` |
+| MiniMax Coding Plan | `minimax-coding-plan` |
+| MiniMax Coding Plan (CN) | `minimax-cn-coding-plan`, `minimax-china-coding-plan` |
+| Kimi for Coding | `kimi-for-coding`, `kimi-code`, `kimi` |
+| Synthetic | `synthetic` |
+| Chutes | `chutes` |
+| Alibaba Coding Plan | `alibaba-coding-plan`, `alibaba` |
+
+- A V2 connection wins over environment variables, global config and the
+  v1 auth file. A global MiniMax connection is never used for the CN plan,
+  and the CN connection is never used for the global plan.
+- An active connection that has no API key (for example an OAuth login) is
+  reported as an error (Z.ai, Zhipu, MiniMax, Kimi, Alibaba) or shows no row
+  (NanoGPT, Synthetic, Chutes). V1 sources are not used then.
+- Alibaba keys from V2 use the `alibabaCodingPlanTier` setting (default
+  `lite`), as keys from environment variables do.
+- If OpenCode cannot be read, the V1 sources apply.
+
+### GitHub Copilot
+
+- A `copilot-status-token.json` PAT still wins and keeps the org/enterprise
+  billing reports.
+- Otherwise connect GitHub Copilot in OpenCode with **Login with GitHub
+  Copilot** and pick **GitHub.com**. Its token is sent to
+  `api.github.com/copilot_internal/user`, as the V1 OAuth token was.
+- These connections are shown as an error and their token is never sent:
+  - a **GitHub Enterprise** login (`GitHub Copilot Enterprise login (...)
+    is not supported for usage status`);
+  - another login method;
+  - a token from `COPILOT_GITHUB_TOKEN` (`Unsupported GitHub Copilot
+    credential type`).
+- The plugin never refreshes or stores the token.
+
 ### Gemini and Antigravity
 
 - **Gemini CLI:** install `opencode-gemini-auth` (2.0.1 tracked) and log in
@@ -346,27 +392,28 @@ this branch (see [Authentication on V2](#authentication-on-v2)).
 | Provider id | Display name | Auth type | V2 status | Notes |
 |---|---|---|---|---|
 | `anthropic` | Anthropic | Local CLI auth / browser OAuth | V2 connection | Reads the **Claude Pro/Max (browser)** connection; otherwise the local Claude CLI (`anthropicBinaryPath`, default `claude`). Needs quick setup. |
-| `copilot` | Copilot | GitHub OAuth or PAT | V1 sources | OAuth for the personal flow; a fine-grained PAT is needed for org/enterprise billing reports. |
+| `copilot` | Copilot | GitHub OAuth or PAT | V2 connection | PAT config first (org/enterprise billing reports). Otherwise the `github-copilot` **Login with GitHub Copilot** connection (github.com), else the v1 auth file. Enterprise logins are not supported for usage. |
 | `openai` | OpenAI | OpenCode OAuth token | V2 connection | Reads the active `openai` Codex OAuth connection (`chatgpt-browser`/`chatgpt-headless`); otherwise OpenCode's ChatGPT/Codex OAuth session from the v1 auth file. **Sign in with ChatGPT** is not supported for usage. |
 | `cursor` | Cursor | OAuth via companion plugin | V1 sources | Needs a companion Cursor auth plugin plus local usage accounting; needs quick setup. |
 | `qwen-code` | Qwen | OAuth via companion plugin | V1 sources | Needs a companion Qwen auth plugin; usage is locally estimated, not a remote quota API; needs quick setup. |
-| `alibaba-coding-plan` | Alibaba Coding Plan | OpenCode-managed API key | V1 sources | OpenCode v1 auth, env var, or global config; usage is locally estimated. |
-| `synthetic` | Synthetic | OpenCode-managed API key | V1 sources | OpenCode v1 auth, env var, or global config. |
-| `chutes` | Chutes | OpenCode-managed API key | V1 sources | OpenCode v1 auth, env var, or global config. |
+| `alibaba-coding-plan` | Alibaba Coding Plan | OpenCode-managed API key | V2 connection | `alibaba-coding-plan` connection, else env var, global config or v1 auth file; usage is locally estimated. |
+| `synthetic` | Synthetic | OpenCode-managed API key | V2 connection | `synthetic` connection, else env var, global config or v1 auth file. |
+| `chutes` | Chutes | OpenCode-managed API key | V2 connection | `chutes` connection, else env var, global config or v1 auth file. |
 | `crof` | Crof | External API key | V1 sources | Requires `CROF_API_KEY` / `CROFAI_API_KEY` env var or trusted global config; not available through OpenCode `/connect`. |
 | `google-antigravity` | Google | OAuth via companion plugin | Accounts file | Needs `opencode-antigravity-auth` (2.1.2 tracked; found in the OpenCode V2 npm cache too). Reads `antigravity-accounts.json` (honors `OPENCODE_CONFIG_DIR`, skips disabled accounts); needs quick setup. |
 | `google-gemini-cli` | Gemini CLI | OAuth via companion plugin | V2 connection | Needs `opencode-gemini-auth` (2.0.1 tracked). On V2 reads the active `google` connection with method `gemini-cli` (else OpenCode auth.json); project from `OPENCODE_GEMINI_PROJECT_ID` or `providers.google.settings.projectId`. Google serves quota only to Gemini Code Assist Standard/Enterprise; consumer accounts show "Unsupported account tier". Needs quick setup. |
-| `zai` | Z.ai | OpenCode-managed API key | V1 sources | OpenCode v1 auth, env var, or global config. |
-| `zhipu` | Zhipu | OpenCode-managed API key | V1 sources | OpenCode v1 auth, env var, or global config. |
-| `nanogpt` | NanoGPT | OpenCode-managed API key | V1 sources | OpenCode v1 auth, env var, or global config. |
-| `minimax-coding-plan` | MiniMax Coding Plan | OpenCode-managed API key | V1 sources | OpenCode v1 auth, env var, or global config. |
-| `minimax-china-coding-plan` | MiniMax Coding Plan (CN) | OpenCode-managed API key | V1 sources | China-region MiniMax plan; detected the same way as `minimax-coding-plan`. |
-| `kimi-for-coding` | Kimi Code | OpenCode-managed API key | V1 sources | OpenCode v1 auth, env var, or global config. |
+| `zai` | Z.ai | OpenCode-managed API key | V2 connection | `zai-coding-plan` connection, else env var, global config or v1 auth file. |
+| `zhipu` | Zhipu | OpenCode-managed API key | V2 connection | `zhipuai-coding-plan` connection, else env var, global config or v1 auth file. |
+| `nanogpt` | NanoGPT | OpenCode-managed API key | V2 connection | `nano-gpt` connection, else env var, global config or v1 auth file. |
+| `minimax-coding-plan` | MiniMax Coding Plan | OpenCode-managed API key | V2 connection | `minimax-coding-plan` connection, else env var, global config or v1 auth file. |
+| `minimax-china-coding-plan` | MiniMax Coding Plan (CN) | OpenCode-managed API key | V2 connection | China-region plan: `minimax-cn-coding-plan` connection, else the CN env var, global config or v1 auth file. |
+| `kimi-for-coding` | Kimi Code | OpenCode-managed API key | V2 connection | `kimi-for-coding` connection, else env var, global config or v1 auth file. |
 | `opencode-go` | OpenCode Go | Session state only | V1 sources | Scrapes the OpenCode Go dashboard; requires `workspaceId` and `authCookie`; needs quick setup. |
 
 "V1 sources" providers still work on V2 when their key comes from an
-environment variable, global config or local files. Support for V2
-connections is planned per provider.
+environment variable, global config or local files. "V2 connection"
+providers read OpenCode's connection first and keep their V1 sources as the
+fallback.
 
 ## Provider quick setup
 
@@ -723,7 +770,8 @@ icon   [◇ Synth]
 | Area | Current state |
 |---|---|
 | npm release | Not published for V2; npm still serves the V1 line. |
-| Provider credentials | Only Anthropic (browser OAuth), OpenAI (Codex OAuth) and Gemini CLI read V2 connections. Others use V1 sources; see [Authentication on V2](#authentication-on-v2). |
+| Provider credentials | Anthropic (browser OAuth), OpenAI (Codex OAuth), Gemini CLI, Copilot (GitHub.com login) and the API-key providers read V2 connections. Cursor, Qwen Code, OpenCode Go and Crof use V1 sources only; see [Authentication on V2](#authentication-on-v2). |
+| API-key providers and Copilot | Integration ids come from OpenCode 2.6.7 strings and its V1 import (`nano-gpt` is assumed from models.dev). Not yet checked on a real host. `/status_status` diagnostics for these providers do not list the V2 connection as a checked path, and Copilot diagnostics still describe the v1 auth file. GitHub Enterprise Copilot logins and `COPILOT_GITHUB_TOKEN` connections are not supported for usage. |
 | Anthropic | Only the plugin's own **Claude Pro/Max (browser)** method is handled. Other V1 Anthropic credential paths (Claude Code auto login, CCS OAuth) do not get the OAuth request handling, and failed requests are not retried after a 401/403. |
 | Surface toggles | `tuiSidebarPanel` / `tuiCompactStatus` are read once at TUI start (V1 behaviour); changes need a restart. The session context panel is not affected by these toggles. |
 | Native usage detection | Unit-tested against the 2.6.7 client shape; whether the host actually renders usage limits for your providers is not checked, so with the default `suppressWhenNativeProviderStatus: true` the compact lines stay hidden on 2.6.x. |

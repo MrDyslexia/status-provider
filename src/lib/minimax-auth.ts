@@ -17,6 +17,7 @@ import type { MiniMaxStatusEndpointId } from "./minimax-endpoints.js";
 import type { AuthData, MiniMaxAuthData } from "./types.js";
 import { sanitizeDisplayText } from "./display-sanitize.js";
 import { getAuthPaths, readAuthFileCached } from "./opencode-auth.js";
+import { readV2ApiKey, V2_CONNECTION_KEY_SOURCE } from "./v2-api-key-source.js";
 
 export const DEFAULT_MINIMAX_AUTH_CACHE_MAX_AGE_MS = 5_000;
 
@@ -26,9 +27,14 @@ export type MiniMaxKeySource =
   | "env:MINIMAX_API_KEY"
   | "opencode.json"
   | "opencode.jsonc"
-  | "auth.json";
+  | "auth.json"
+  | typeof V2_CONNECTION_KEY_SOURCE;
 
-type MiniMaxInvalidSource = "opencode.json" | "opencode.jsonc" | "auth.json";
+type MiniMaxInvalidSource =
+  | "opencode.json"
+  | "opencode.jsonc"
+  | "auth.json"
+  | typeof V2_CONNECTION_KEY_SOURCE;
 
 export type ResolvedMiniMaxAuth =
   | { state: "none" }
@@ -61,6 +67,8 @@ export { getGlobalOpencodeConfigCandidatePaths as getOpencodeConfigCandidatePath
 
 type MiniMaxAuthSpec = {
   endpoint: MiniMaxStatusEndpointId;
+  /** OpenCode V2 integration ids: models.dev id first, then V1 auth-file keys OpenCode migrates as-is. */
+  v2IntegrationIDs: readonly string[];
   authKeys: readonly string[];
   providerKeys: readonly string[];
   envVars: readonly { name: string; source: MiniMaxKeySource }[];
@@ -69,6 +77,7 @@ type MiniMaxAuthSpec = {
 
 const MINIMAX_AUTH_SPEC = {
   endpoint: "international",
+  v2IntegrationIDs: ["minimax-coding-plan"],
   authKeys: ["minimax-coding-plan"],
   providerKeys: ["minimax-coding-plan", "minimax"],
   envVars: [
@@ -80,6 +89,7 @@ const MINIMAX_AUTH_SPEC = {
 
 const MINIMAX_CHINA_AUTH_SPEC = {
   endpoint: "china",
+  v2IntegrationIDs: ["minimax-cn-coding-plan", "minimax-china-coding-plan"],
   authKeys: ["minimax-china-coding-plan", "minimax-cn-coding-plan"],
   providerKeys: [
     "minimax-china-coding-plan",
@@ -231,6 +241,21 @@ async function resolveMiniMaxAuthWithSource(
     maxAgeMs?: number;
   },
 ): Promise<{ auth: ResolvedMiniMaxAuth; source: MiniMaxKeySource | MiniMaxInvalidSource | null }> {
+  // V2 connection first; each spec only reads its own (global or China) integration ids.
+  const v2 = await readV2ApiKey(spec.v2IntegrationIDs);
+  if (v2?.state === "key") {
+    return {
+      auth: { state: "configured", apiKey: v2.key, endpoint: spec.endpoint },
+      source: V2_CONNECTION_KEY_SOURCE,
+    };
+  }
+  if (v2?.state === "invalid") {
+    return {
+      auth: { state: "invalid", error: `MiniMax OpenCode connection ${v2.reason}` },
+      source: V2_CONNECTION_KEY_SOURCE,
+    };
+  }
+
   for (const envVar of spec.envVars) {
     const envKey = process.env[envVar.name]?.trim();
     if (envKey) {

@@ -11,6 +11,10 @@ const mocks = vi.hoisted(() => ({
   restoreGeminiSource: vi.fn(),
   setOpenAISource: vi.fn(),
   restoreOpenAISource: vi.fn(),
+  setApiKeySource: vi.fn(),
+  restoreApiKeySource: vi.fn(),
+  setCopilotSource: vi.fn(),
+  restoreCopilotSource: vi.fn(),
   registerContextHook: vi.fn(),
   contextStore: { get: vi.fn(), set: vi.fn() },
 }));
@@ -32,6 +36,13 @@ vi.mock("../src/lib/google-gemini-cli.js", () => ({ setGeminiCliStatusSource: mo
 mocks.setGeminiSource.mockImplementation(() => mocks.restoreGeminiSource);
 vi.mock("../src/lib/openai.js", () => ({ setOpenAIStatusSource: mocks.setOpenAISource }));
 mocks.setOpenAISource.mockImplementation(() => mocks.restoreOpenAISource);
+vi.mock("../src/lib/v2-api-key-source.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/lib/v2-api-key-source.js")>()),
+  setV2ApiKeySource: mocks.setApiKeySource,
+}));
+mocks.setApiKeySource.mockImplementation(() => mocks.restoreApiKeySource);
+vi.mock("../src/lib/copilot.js", () => ({ setCopilotStatusSource: mocks.setCopilotSource }));
+mocks.setCopilotSource.mockImplementation(() => mocks.restoreCopilotSource);
 
 describe("V2 server report setup", () => {
   it("registers private reports at the plugin location and disposes registration", async () => {
@@ -111,6 +122,19 @@ describe("V2 server report setup", () => {
     await expect(openaiSource.readAuth()).resolves.toMatchObject({ state: "unsupported-method" });
     expect(context.integration.connection.active).toHaveBeenCalledWith("openai");
     expect(mocks.restoreOpenAISource).not.toHaveBeenCalled();
+    expect(mocks.setApiKeySource).toHaveBeenCalledOnce();
+    const apiKeySource = mocks.setApiKeySource.mock.calls[0]![0] as {
+      readKey: (ids: readonly string[]) => Promise<unknown>;
+    };
+    // The fake host resolves an OAuth credential: not an API key.
+    await expect(apiKeySource.readKey(["synthetic"])).resolves.toMatchObject({ state: "invalid", integrationID: "synthetic" });
+    expect(context.integration.connection.active).toHaveBeenCalledWith("synthetic");
+    expect(mocks.restoreApiKeySource).not.toHaveBeenCalled();
+    expect(mocks.setCopilotSource).toHaveBeenCalledOnce();
+    const copilotSource = mocks.setCopilotSource.mock.calls[0]![0] as { readAuth: () => Promise<unknown> };
+    await expect(copilotSource.readAuth()).resolves.toMatchObject({ state: "unsupported" });
+    expect(context.integration.connection.active).toHaveBeenCalledWith("github-copilot");
+    expect(mocks.restoreCopilotSource).not.toHaveBeenCalled();
     expect(mocks.registerAuth).toHaveBeenCalledWith(context);
     expect(mocks.registerHttp).toHaveBeenCalledWith(context);
     await vi.waitFor(() => expect(event).toHaveBeenCalledWith({
@@ -143,6 +167,8 @@ describe("V2 server report setup", () => {
     expect(mocks.restoreReader).toHaveBeenCalledOnce();
     expect(mocks.restoreGeminiSource).toHaveBeenCalledOnce();
     expect(mocks.restoreOpenAISource).toHaveBeenCalledOnce();
+    expect(mocks.restoreApiKeySource).toHaveBeenCalledOnce();
+    expect(mocks.restoreCopilotSource).toHaveBeenCalledOnce();
   });
 
   it("releases runtime, RPC and auth if Anthropic HTTP hook registration fails", async () => {
@@ -152,6 +178,8 @@ describe("V2 server report setup", () => {
     mocks.restoreReader.mockClear();
     mocks.restoreGeminiSource.mockClear();
     mocks.restoreOpenAISource.mockClear();
+    mocks.restoreApiKeySource.mockClear();
+    mocks.restoreCopilotSource.mockClear();
     mocks.createRuntime.mockResolvedValueOnce({ runReport: vi.fn(), dispose: disposeRuntime, hooks: {} });
     mocks.registerReport.mockResolvedValueOnce({ dispose: disposeReport, events: { emit: vi.fn() } });
     mocks.registerAuth.mockResolvedValueOnce({ dispose: disposeAuth });
@@ -166,6 +194,8 @@ describe("V2 server report setup", () => {
     expect(mocks.restoreReader).toHaveBeenCalledOnce();
     expect(mocks.restoreGeminiSource).toHaveBeenCalledOnce();
     expect(mocks.restoreOpenAISource).toHaveBeenCalledOnce();
+    expect(mocks.restoreApiKeySource).toHaveBeenCalledOnce();
+    expect(mocks.restoreCopilotSource).toHaveBeenCalledOnce();
   });
 
   it("releases earlier registrations if the context hook registration fails", async () => {

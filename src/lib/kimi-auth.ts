@@ -7,6 +7,7 @@ import {
 } from "./api-key-resolver.js";
 import { sanitizeDisplayText } from "./display-sanitize.js";
 import { getAuthPaths, readAuthFileCached } from "./opencode-auth.js";
+import { readV2ApiKey, V2_CONNECTION_KEY_SOURCE } from "./v2-api-key-source.js";
 
 import type { AuthData, KimiAuthData } from "./types.js";
 
@@ -14,13 +15,16 @@ export const DEFAULT_KIMI_AUTH_CACHE_MAX_AGE_MS = 5_000;
 const KIMI_AUTH_KEYS = ["kimi-for-coding", "kimi-code", "kimi"] as const;
 const KIMI_PROVIDER_KEYS = ["kimi-for-coding", "kimi-code", "kimi"] as const;
 const ALLOWED_KIMI_ENV_VARS = ["KIMI_API_KEY", "KIMI_CODE_API_KEY"] as const;
+/** OpenCode V2 integration ids: models.dev id first, then V1 auth-file keys OpenCode migrates as-is. */
+const KIMI_V2_INTEGRATION_IDS = ["kimi-for-coding", "kimi-code", "kimi"] as const;
 
 export type KimiKeySource =
   | "env:KIMI_API_KEY"
   | "env:KIMI_CODE_API_KEY"
   | "opencode.json"
   | "opencode.jsonc"
-  | "auth.json";
+  | "auth.json"
+  | typeof V2_CONNECTION_KEY_SOURCE;
 
 export type ResolvedKimiAuth =
   | { state: "none" }
@@ -42,7 +46,7 @@ export type KimiAuthDiagnostics =
     }
   | {
       state: "invalid";
-      source: "auth.json";
+      source: "auth.json" | typeof V2_CONNECTION_KEY_SOURCE;
       checkedPaths: string[];
       authPaths: string[];
       error: string;
@@ -95,6 +99,18 @@ export function resolveKimiAuth(auth: AuthData | null | undefined): ResolvedKimi
 async function resolveKimiAuthWithSource(params?: {
   maxAgeMs?: number;
 }): Promise<{ auth: ResolvedKimiAuth; source: KimiKeySource | null }> {
+  // V2 connection first; an active connection without a usable key is reported, not skipped.
+  const v2 = await readV2ApiKey(KIMI_V2_INTEGRATION_IDS);
+  if (v2?.state === "key") {
+    return { auth: { state: "configured", apiKey: v2.key }, source: V2_CONNECTION_KEY_SOURCE };
+  }
+  if (v2?.state === "invalid") {
+    return {
+      auth: { state: "invalid", error: `Kimi OpenCode connection ${v2.reason}` },
+      source: V2_CONNECTION_KEY_SOURCE,
+    };
+  }
+
   const resolvedFromEnvOrConfig = await resolveApiKeyFromEnvAndConfig<KimiKeySource>({
     envVars: [
       { name: "KIMI_API_KEY", source: "env:KIMI_API_KEY" },
@@ -155,7 +171,7 @@ export async function getKimiAuthDiagnostics(params?: {
   if (auth.state === "invalid") {
     return {
       state: "invalid",
-      source: "auth.json",
+      source: source === V2_CONNECTION_KEY_SOURCE ? source : "auth.json",
       checkedPaths,
       authPaths,
       error: auth.error,

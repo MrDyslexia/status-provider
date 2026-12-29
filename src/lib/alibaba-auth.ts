@@ -6,6 +6,7 @@ import {
   resolveApiKeyFromEnvAndConfig,
 } from "./api-key-resolver.js";
 import { getAuthPaths, readAuthFileCached } from "./opencode-auth.js";
+import { readV2ApiKey, V2_CONNECTION_KEY_SOURCE } from "./v2-api-key-source.js";
 import type { AlibabaAuthData, AlibabaCodingPlanTier, AuthData } from "./types.js";
 
 export const DEFAULT_ALIBABA_AUTH_CACHE_MAX_AGE_MS = 5_000;
@@ -13,13 +14,16 @@ const ALIBABA_AUTH_KEYS = ["alibaba-coding-plan", "alibaba"] as const;
 const ALIBABA_PROVIDER_KEYS = ["alibaba-coding-plan", "alibaba"] as const;
 const ALLOWED_ALIBABA_ENV_VARS = ["ALIBABA_CODING_PLAN_API_KEY", "ALIBABA_API_KEY"] as const;
 const DEFAULT_ALIBABA_CODING_PLAN_TIER: AlibabaCodingPlanTier = "lite";
+/** OpenCode V2 integration ids: models.dev id, then the V1 auth-file keys OpenCode migrates as-is. */
+const ALIBABA_V2_INTEGRATION_IDS = ["alibaba-coding-plan", "alibaba"] as const;
 
 export type AlibabaCodingPlanKeySource =
   | "env:ALIBABA_CODING_PLAN_API_KEY"
   | "env:ALIBABA_API_KEY"
   | "opencode.json"
   | "opencode.jsonc"
-  | "auth.json";
+  | "auth.json"
+  | typeof V2_CONNECTION_KEY_SOURCE;
 
 export type ResolvedAlibabaCodingPlanAuth =
   | { state: "none" }
@@ -42,7 +46,7 @@ export type AlibabaCodingPlanAuthDiagnostics =
     }
   | {
       state: "invalid";
-      source: "auth.json";
+      source: "auth.json" | typeof V2_CONNECTION_KEY_SOURCE;
       checkedPaths: string[];
       authPaths: string[];
       error: string;
@@ -143,6 +147,18 @@ async function resolveAlibabaCodingPlanAuthWithSource(params?: {
   source: AlibabaCodingPlanKeySource | null;
 }> {
   const fallbackTier = params?.fallbackTier ?? DEFAULT_ALIBABA_CODING_PLAN_TIER;
+  // V2 connection first; a V2 key carries no tier, so the configured fallback tier applies (as for env/config keys).
+  const v2 = await readV2ApiKey(ALIBABA_V2_INTEGRATION_IDS);
+  if (v2?.state === "key") {
+    return { auth: { state: "configured", apiKey: v2.key, tier: fallbackTier }, source: V2_CONNECTION_KEY_SOURCE };
+  }
+  if (v2?.state === "invalid") {
+    return {
+      auth: { state: "invalid", error: `Alibaba Coding Plan OpenCode connection ${v2.reason}` },
+      source: V2_CONNECTION_KEY_SOURCE,
+    };
+  }
+
   const resolvedFromEnvOrConfig = await resolveApiKeyFromEnvAndConfig<AlibabaCodingPlanKeySource>({
     envVars: [
       {
@@ -214,7 +230,7 @@ export async function getAlibabaCodingPlanAuthDiagnostics(params?: {
   if (auth.state === "invalid") {
     return {
       state: "invalid",
-      source: "auth.json",
+      source: source === V2_CONNECTION_KEY_SOURCE ? source : "auth.json",
       checkedPaths,
       authPaths,
       error: auth.error,

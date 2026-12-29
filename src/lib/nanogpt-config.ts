@@ -3,6 +3,7 @@ import {
   createProviderApiKeyResolver,
   getGlobalOpencodeConfigCandidatePaths,
 } from "./api-key-resolver.js";
+import { V2_CONNECTION_KEY_SOURCE } from "./v2-api-key-source.js";
 
 export interface NanoGptApiKeyResult {
   key: string;
@@ -17,7 +18,8 @@ export type NanoGptKeySource =
   | "env:NANO_GPT_API_KEY"
   | "opencode.json"
   | "opencode.jsonc"
-  | "auth.json";
+  | "auth.json"
+  | typeof V2_CONNECTION_KEY_SOURCE;
 
 export { getGlobalOpencodeConfigCandidatePaths as getOpencodeConfigCandidatePaths } from "./api-key-resolver.js";
 
@@ -31,6 +33,8 @@ const nanoGptApiKeyResolver = createProviderApiKeyResolver<NanoGptKeySource>({
   configJsonSource: "opencode.json",
   configJsoncSource: "opencode.jsonc",
   getConfigCandidates: getGlobalOpencodeConfigCandidatePaths,
+  // OpenCode V2 connection first (models.dev id, then the V1 auth-file key OpenCode migrates).
+  v2: { integrationIDs: ["nano-gpt", "nanogpt"], source: V2_CONNECTION_KEY_SOURCE },
   auth: {
     readAuth: readAuthFile,
     authSource: "auth.json",
